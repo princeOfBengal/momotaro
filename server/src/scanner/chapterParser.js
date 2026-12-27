@@ -460,8 +460,8 @@ async function getChapterPages(chapter) {
  *
  * Uses the cached central directory to skip yauzl's per-entry event walk —
  * on a cache hit we open the archive, call openReadStream directly with the
- * cached entry (whose offsets are already known), and rely on `autoClose` to
- * release the fd when the stream ends.
+ * cached entry (whose offsets are already known). The file is closed once the
+ * stream ends, errors or is destroyed, so callers must do one of those.
  *
  * Rejects if the archive is unreadable or the entry isn't present. On a
  * "not found" from a cached lookup, the cache is dropped and one re-parse
@@ -483,9 +483,14 @@ async function openCbzEntryStream(cbzPath, entryName) {
 
 function openStreamForEntry(cbzPath, entry) {
   return new Promise((resolve, reject) => {
-    yauzl.open(cbzPath, { lazyEntries: true, autoClose: true }, (err, zip) => {
+    // Not `autoClose`: that only fires once every entry has been read, which
+    // never happens here, so the file would stay open for good.
+    yauzl.open(cbzPath, { lazyEntries: true, autoClose: false }, (err, zip) => {
       if (err || !zip) return reject(err || new Error('zip open failed'));
+      zip.on('error', () => {}); // only a failed close can raise this
       zip.openReadStream(entry, (sErr, stream) => {
+        // Drops our hold on the file; yauzl keeps it open while `stream` lives.
+        zip.close();
         if (sErr) {
           // Cached offsets may be out of date — invalidate so the next
           // caller re-parses the central directory.

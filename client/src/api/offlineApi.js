@@ -825,8 +825,8 @@ async function getProgress(_mangaId) {
 
 // Used by Home to render a "Downloaded" ribbon when offline. Field names
 // must match what `Home.jsx` reads — `continue_reading`,
-// `discover_candidates`, `recently_added`, `favorite_genres_ribbons`. Any
-// missing field is treated as "no ribbon" by the page.
+// `discover_candidates`, `recently_added`, `recently_updated`, `art_gallery`,
+// `favorite_genres_ribbons`. An empty list means "no ribbon".
 async function getHome() {
   const downloaded = await listOfflineManga({ sort: 'updated' });
   const data = downloaded.map(mangaRowToApiShape);
@@ -836,8 +836,9 @@ async function getHome() {
     // The "Recently Added" ribbon doubles as our "Downloaded" surface so
     // the user has an entry point to the offline library.
     recently_added:           data.slice(0, 15),
+    recently_updated:         [],
     favorite_genres_ribbons:  [],
-    gallery:                  [],
+    art_gallery:              [],
   };
 }
 

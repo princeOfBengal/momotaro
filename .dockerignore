@@ -1,4 +1,8 @@
-*/node_modules/
+**/node_modules/
+# Native app projects: not used by the server image. They hold gigabytes of
+# build output, and client/android holds the APK signing credentials.
+client/android/
+client/electron/
 client/dist/
 data/
 library*/

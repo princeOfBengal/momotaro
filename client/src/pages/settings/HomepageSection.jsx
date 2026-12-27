@@ -67,6 +67,7 @@ const RECENT_WINDOW_OPTIONS = [
 const DEFAULT_RIBBON_ORDER = [
   { id: 'continue', visible: true },
   { id: 'recent',   visible: true },
+  { id: 'updated',  visible: true },
   { id: 'discover', visible: true },
   { id: 'gallery',  visible: true },
   { id: 'genres',   visible: true },
@@ -77,6 +78,8 @@ const RIBBON_META = [
     description: 'Recently opened series, most-recent first.' },
   { id: 'recent',   label: 'Recently Added',
     description: 'Newest titles from the latest scan.' },
+  { id: 'updated',  label: 'Recently Updated',
+    description: 'Series that have gained new chapters.' },
   { id: 'discover', label: 'Discover New Series',
     description: 'Unread titles matching your favourite genres.' },
   { id: 'gallery',  label: 'Art Gallery',

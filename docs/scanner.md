@@ -184,7 +184,7 @@ On startup (and only on startup), `scanLibrary` compares the library root's `mti
 
 Manual scans via `POST /api/scan` and `POST /api/libraries/:id/scan` pass `force: true`, which bypasses the check.
 
-**Caveat:** root mtime only changes when direct children of the library folder are added, removed, or renamed. An in-place edit inside an existing manga folder (e.g. dropping a new CBZ into a manga that already exists) is not reflected in the root mtime. While the server is running, the chokidar watcher catches those events and calls `scanMangaDirectory` directly, so this is only a concern for edits made while the server is stopped. Trigger a manual scan after such edits.
+**Caveat:** root mtime only changes when direct children of the library folder are added, removed, or renamed. An in-place edit inside an existing manga folder (e.g. dropping a new CBZ into a manga that already exists) is not reflected in the root mtime. The file watcher covers those edits: live for active series, and through its periodic sweep for the rest and for edits made while the server was stopped (see [File watcher](#file-watcher)).
 
 ## Image Dimension Fetching
 
@@ -470,7 +470,7 @@ CBZ cache state must survive deletions and renames cleanly — a manga or chapte
 
 Each cancellation aborts the chapter's `AbortController`, rejects every open page waiter with `CHAPTER_REMOVED` (mapped to HTTP 410 by the page-image route), drops the chapter's queued Phase 2 slot-waiter (`dropPhase2Waiter` — so a cancelled extraction that was still queued for a scheduler slot is removed and resolved instead of lingering to be granted and immediately self-abort), removes the cache directory, and drops the state slot. Calls against a chapter with no active extraction are no-ops.
 
-**`auditOrphans(db)`** — closes the watcher's depth-0 / missing-`unlinkDir` blind spot. Walks `CBZ_CACHE_DIR`, parses `<chapterId>` from each subdirectory's name, drops any dir whose chapter ID is no longer present in the `chapters` table. Defensive: never touches a directory that's currently in `chapterStates` (an active extraction) even if the chapter row appears missing — concurrent rename + new-id resolution would otherwise tear an in-flight extraction. Runs:
+**`auditOrphans(db)`** — covers series folders removed without the watcher cleaning them up. Walks `CBZ_CACHE_DIR`, parses `<chapterId>` from each subdirectory's name, drops any dir whose chapter ID is no longer present in the `chapters` table. Defensive: never touches a directory that's currently in `chapterStates` (an active extraction) even if the chapter row appears missing — concurrent rename + new-id resolution would otherwise tear an in-flight extraction. Runs:
 
 - Once at end of `init()` (boot-time).
 - Once at the end of every `scanLibrary` run, after the manga-level pruning pass.
@@ -570,7 +570,7 @@ After building the list of valid chapter entries on disk, any DB chapter whose `
 
 **Unreadable folder:** If `fs.readdirSync` throws (permissions error, or folder disappeared between the watcher event firing and the scan executing), the manga record is deleted before returning to avoid orphaned DB rows.
 
-**Deleted folder (library-level pass):** After `scanLibrary` finishes iterating over all currently-present directories, it queries all manga belonging to that library and deletes any whose `path` no longer exists on disk. This handles the case where a manga folder is deleted between full scans — the file watcher does not catch directory removal events (only `unlink` for files, not `unlinkDir`).
+**Deleted folder (library-level pass):** After `scanLibrary` finishes iterating over all currently-present directories, it queries all manga belonging to that library and deletes any whose `path` no longer exists on disk. This handles the case where a manga folder is deleted between full scans — the file watcher leaves removed series folders to this pass.
 
 In all pruning cases, the thumbnail file at `THUMBNAIL_DIR/<cover_image>` is also deleted. The `ON DELETE CASCADE` constraint on `chapters`, `pages`, and `progress` handles child-record cleanup automatically.
 
@@ -617,13 +617,21 @@ On startup, `migrateToSharded()` walks `THUMBNAIL_DIR` at depth 0, looking for s
 
 ## File Watcher
 
-`chokidar` watches all configured library paths at depth 0 (top-level entries only). Changes are debounced 3000 ms per manga directory to avoid thrashing during multi-file copy operations. On change, `scanMangaDirectory()` is called for the affected manga only — not a full rescan.
+Changes are found in three ways, so that cost follows the number of active series rather than library size:
+
+- **Library root** — `chokidar` at depth 0 sees new series folders.
+- **Active series** — one native `fs.watch` per series folder that was added or gained a chapter within `WATCH_ACTIVE_DAYS` (120), most recent first, up to `WATCH_MAX_SERIES` (2000). New chapters are indexed within seconds. chokidar at depth 1 would instead watch every chapter file.
+- **Every series** — a sweep every `WATCH_SWEEP_INTERVAL_MS` (hourly) stats each series folder once. If the folder's mtime moved since it was last found in sync, its chapter names are compared with the DB, and it is rescanned only if they differ. The series then becomes active. The first sweep, about a minute after the startup scan begins, also finds chapters added while the server was stopped.
+
+Events are debounced 3000 ms per series folder, and `scanMangaDirectory()` runs for that folder only, one scan at a time. Inside a series folder, metadata sidecars, images and temp/partial files are ignored. A folder with no chapters is never scanned by the watcher, so replacing a series' files can't delete it along with its reading progress; a manual scan does that. The optimize route pauses the watcher on a folder while rewriting it (`suspendWatch`).
+
+If the operating system refuses more watches (e.g. `fs.inotify.max_user_watches`), a warning is logged and the remaining series rely on the sweep. So do network shares and Docker Desktop bind mounts that accept a watch but deliver no events.
 
 ### Settle-before-scan (complete population of new series)
 
-Because the watcher runs at **depth 0** it only sees the top-level manga folder itself — it does **not** receive events for chapters being copied *inside* that folder. A new series is therefore announced by a single `addDir` fired at the very *start* of the copy, while its (potentially dozens of) chapters are still streaming in. Scanning the moment the 3000 ms debounce elapses would index only the handful of chapters written so far, leaving the series partially populated until the user pressed Rescan.
+An event only announces that a change has started: a new series or chapter folder appears while its contents are still streaming in, and nothing below the series folder is watched. Scanning the moment the 3000 ms debounce elapses would index only what has been written so far.
 
-To fix this, once the debounce fires the watcher does **not** scan immediately. It first polls a cheap recursive signature of the manga folder (entry count + total size + newest mtime) every `STABLE_POLL_MS` (2000 ms) and waits until the signature holds steady across one interval — i.e. the copy has finished — before running the scan, up to a `STABLE_MAX_WAIT_MS` ceiling (5 minutes) for very large drops. A 50-chapter copy thus settles fully before a single authoritative `scanMangaDirectory` call indexes every chapter. The poll is scoped to the one affected folder, so it never reintroduces the per-directory watch cost that depth-0 watching deliberately avoids.
+So once the debounce fires the watcher polls a signature of the folder (entry count + total size + newest mtime) every `STABLE_POLL_MS` (2000 ms) and waits until it holds steady across one interval before scanning, up to `STABLE_MAX_WAIT_MS` (5 minutes). A 50-chapter copy thus settles fully before a single `scanMangaDirectory` call indexes every chapter. For an existing series only the chapter folders that changed are walked, not every page of the series.
 
 An in-flight guard (`scanning` set) ensures a folder that receives further events while its scan is running re-arms the debounce instead of launching a second concurrent scan of the same folder.
 
@@ -638,4 +646,4 @@ Watcher-triggered scans (and every other single-folder scan — downloader, opti
 
 The bulk `scanLibrary` path leaves `source` unset, so a full walk does **not** emit one line per manga (it logs at the library level instead). Recognised labels: `watcher`, `download`, `optimize`, `manual refresh`.
 
-**Note:** The watcher listens to `add`, `addDir`, `change`, and `unlink` events but **not** `unlinkDir`. Deleting an entire manga folder will not trigger a watcher event. The manga record is cleaned up the next time a full library scan runs (via the library-level pruning pass described above). Likewise, in-place edits *inside* an existing manga folder (e.g. dropping new chapters into a series that already exists) are not seen at depth 0; those are caught by the downloader's direct `scanMangaDirectory` call, the per-manga Rescan action, or the next full scan.
+**Note:** Deleting or renaming an entire series folder does not remove its manga record; that happens on the next full library scan (via the library-level pruning pass described above).

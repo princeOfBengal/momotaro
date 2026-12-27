@@ -249,6 +249,26 @@ function migrate(db) {
   addColumnIfMissing(db, 'manga',     'bytes_on_disk', 'INTEGER');
   addColumnIfMissing(db, 'manga',     'file_count',    'INTEGER');
 
+  // Unix seconds of the last time an already-indexed series gained a chapter.
+  // Backs the Home "Recently Updated" ribbon; `updated_at` can't, since every
+  // rescan and metadata edit bumps it. NULL = never updated since it was added.
+  const hadChaptersAddedAt = !!db.prepare(
+    "SELECT 1 FROM pragma_table_info('manga') WHERE name = 'chapters_added_at'"
+  ).get();
+  addColumnIfMissing(db, 'manga',     'chapters_added_at', 'INTEGER');
+  if (!hadChaptersAddedAt) {
+    // Seed from history so the ribbon isn't empty after upgrading. Chapters
+    // indexed within a day of the series are treated as part of the initial
+    // add, as in scanMangaDirectory.
+    db.exec(`
+      UPDATE manga SET chapters_added_at = (
+        SELECT MAX(c.created_at) FROM chapters c
+        WHERE c.manga_id = manga.id AND c.created_at > manga.created_at + 86400
+      )
+    `);
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_manga_chapters_added_at ON manga(chapters_added_at DESC, id DESC)');
+
   migrateSearchIndex(db);
   backfillDoujinshiCover(db);
   backfillPerSourceScores(db);

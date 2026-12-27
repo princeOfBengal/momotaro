@@ -511,7 +511,9 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
   // any reader holding pageWaiters gets a prompt CHAPTER_REMOVED rejection
   // (rendered as HTTP 410 by /api/pages/:id/image).
   const scannedSet = new Set(chapterEntries);
-  const dbChapters = db.prepare('SELECT id, folder_name, type FROM chapters WHERE manga_id = ?').all(mangaId);
+  const dbChapters = db.prepare(
+    'SELECT id, folder_name, type, number, number_end, volume, volume_end, extra_label FROM chapters WHERE manga_id = ?'
+  ).all(mangaId);
   const stale = dbChapters.filter(row => !scannedSet.has(row.folder_name));
   if (stale.length > 0) {
     const cbzIds = stale.filter(r => r.type === 'cbz').map(r => r.id);
@@ -532,6 +534,31 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
   let lowestChapterNumber = Infinity;
   // Omake / Bonus / Extras … — computed over the whole folder (see detectExtraLabels).
   const extraLabels = detectExtraLabels(chapterEntries, folderName);
+
+  // For "Recently Updated": a new filename alone isn't a new chapter, since
+  // renames and folder→CBZ conversions replace rows. Compare what the name
+  // parses to against what the series held before this scan.
+  const chapterKey = (number, numberEnd, volume, volumeEnd, extra) =>
+    JSON.stringify([number, numberEnd, volume, volumeEnd, extra]);
+  const previousKeys = new Set(dbChapters.map(c =>
+    chapterKey(c.number, c.number_end, c.volume, c.volume_end, c.extra_label)));
+  const isNewChapter = (number, numberEnd, volume, volumeEnd, extra) => {
+    // No previous chapters means this is the initial add, not an update.
+    if (dbChapters.length === 0) return false;
+    // Unnumbered entries can't be matched up, so require more of them.
+    if (number === null && volume === null) {
+      const before = dbChapters.filter(c => c.number === null && c.volume === null).length;
+      const now = chapterEntries.filter(entry => {
+        const info = parseChapterInfo(entry);
+        return info.chapter === null && info.volume === null;
+      }).length;
+      return now > before;
+    }
+    if (previousKeys.has(chapterKey(number, numberEnd, volume, volumeEnd, extra))) return false;
+    // A rename that only adds or drops the volume ("Ch 5" → "Vol 2 Ch 5").
+    return !stale.some(c => number !== null && c.number === number && c.number_end === numberEnd
+      && c.extra_label === extra && (c.volume === null || volume === null));
+  };
 
   for (const name of chapterEntries) {
     const chapterPath = path.join(mangaPath, name);
@@ -559,6 +586,17 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(mangaId, name, chapterPath, type, number, numberEnd, volume, volumeEnd, extraLabel, null, currentMtime);
       chapterId = r.lastInsertRowid;
+
+      // Recorded with the insert: if this scan fails later on, the next one
+      // would no longer see the chapter as new. A series' first 24 hours count
+      // as its initial add, since a new series often downloads chapter by
+      // chapter (the backfill in database.js applies the same rule).
+      if (isNewChapter(number, numberEnd, volume, volumeEnd, extraLabel)) {
+        db.prepare(`
+          UPDATE manga SET chapters_added_at = unixepoch()
+          WHERE id = ? AND unixepoch() > created_at + 86400
+        `).run(mangaId);
+      }
     } else {
       chapterId = existingChapter.id;
       db.prepare('UPDATE chapters SET path = ?, type = ?, number = ?, number_end = ?, volume = ?, volume_end = ?, extra_label = ? WHERE id = ?')

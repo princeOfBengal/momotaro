@@ -7,6 +7,7 @@ const { getDb } = require('../db/database');
 const { asyncWrapper } = require('../middleware/asyncWrapper');
 const { parseChapterInfo, detectExtraInfo, detectExtraLabel, detectChapterType, invalidateCbzCache } = require('../scanner/chapterParser');
 const { scanMangaDirectory } = require('../scanner/libraryScanner');
+const { suspendWatch } = require('../watcher');
 const taskRegistry = require('../admin/taskRegistry');
 
 const router = express.Router();
@@ -568,6 +569,15 @@ function sevenZipToCbz(sevenZipPath, destCbzPath) {
  * with standardized names, then rescans the manga directory.
  */
 async function performOptimize(manga) {
+  const resume = suspendWatch(manga.path);
+  try {
+    return await rewriteMangaFolder(manga);
+  } finally {
+    resume();
+  }
+}
+
+async function rewriteMangaFolder(manga) {
   const db = getDb();
   const summary = { renamed: 0, converted: 0, duplicatesRemoved: [], metadataMoved: [], skipped: [], errors: [] };
 

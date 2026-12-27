@@ -1825,10 +1825,30 @@ function buildHomePayload(db, userId, p) {
     created_at: r.created_at,
   }));
 
+  // ── Recently Updated ─────────────────────────────────────────────────────
+  // Series that gained chapters after they were first added — via the Third
+  // Party Updater or files dropped into the library.
+  const recently_updated = db.prepare(`
+    SELECT m.id, m.title, m.cover_image, m.cover_updated_at, m.score, m.chapters_added_at
+    FROM manga m
+    LEFT JOIN libraries l ON l.id = m.library_id
+    WHERE (m.library_id IS NULL OR l.show_in_all = 1)
+      AND m.chapters_added_at IS NOT NULL
+    ORDER BY m.chapters_added_at DESC, m.id DESC
+    LIMIT ?
+  `).all(p.limRecent).map(r => ({
+    id:                r.id,
+    title:             r.title,
+    cover_url:         r.cover_image ? thumbnailUrl(r.cover_image, r.cover_updated_at) : null,
+    score:             r.score,
+    chapters_added_at: r.chapters_added_at,
+  }));
+
   return {
     continue_reading,
     discover_candidates,
     recently_added,
+    recently_updated,
     art_gallery,
     favorite_genres_ribbons,
   };

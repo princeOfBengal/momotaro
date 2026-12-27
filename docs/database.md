@@ -75,6 +75,7 @@ One row per manga folder.
 | `file_count` | INTEGER | Cached rollup of `SUM(chapters.file_count)` — total image pages across all chapters. |
 | `created_at` | INTEGER | |
 | `updated_at` | INTEGER | |
+| `chapters_added_at` | INTEGER | Unix timestamp of the last time an already-indexed series gained a chapter; backs the Home "Recently Updated" ribbon. Set by `scanMangaDirectory`; renames, conversions and chapters added in a series' first 24 hours don't count. NULL = no update since it was added. Seeded on upgrade from chapters indexed more than a day after their series. |
 
 ### `chapters`
 One row per chapter folder or CBZ file.
@@ -480,6 +481,7 @@ idx_manga_updated_at      ON manga(updated_at DESC)          -- speeds up ORDER 
 idx_manga_year            ON manga(year DESC, id ASC)        -- backs sort=year keyset cursor (year DESC NULLS LAST, id)
 idx_manga_score           ON manga(score DESC, title ASC, id ASC) -- backs sort=rating keyset cursor (score DESC NULLS LAST, title, id)
 idx_manga_created_at      ON manga(created_at DESC, id DESC)  -- backs the Home "Recently Added" ribbon (ORDER BY created_at DESC, id DESC) + recent-window filter; no temp b-tree
+idx_manga_chapters_added_at ON manga(chapters_added_at DESC, id DESC) -- backs the Home "Recently Updated" ribbon
 idx_manga_lib_status      ON manga(library_id, status)       -- speeds up library filter by status
 idx_manga_lib_metadata_src ON manga(library_id, metadata_source) -- speeds up bulk metadata and export queries
 idx_chapters_manga_id     ON chapters(manga_id)

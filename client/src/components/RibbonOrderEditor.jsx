@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { reconcileRibbonOrder } from '../utils/ribbonOrder';
 import './RibbonOrderEditor.css';
 
 /**
@@ -10,29 +11,14 @@ import './RibbonOrderEditor.css';
  * deliberately omitted in v1 to keep the bundle lean — ↑/↓ buttons are also
  * better for accessibility (keyboard + screen reader) by default.
  *
- * Unknown / missing ribbon ids are reconciled at render time so adding a new
- * ribbon in the future doesn't strand users whose persisted order predates
- * it: any id in DEFAULTS that's missing from `value` is appended in its
- * default position.
+ * Unknown / missing ribbon ids are reconciled at render time (see
+ * reconcileRibbonOrder), with `ribbons` giving the default order.
  */
 export default function RibbonOrderEditor({ value, onChange, ribbons }) {
-  // Reconcile against the canonical ribbon set: drop unknown ids, append any
-  // missing ones (preserving the default order they appear in `ribbons`).
-  const normalised = useMemo(() => {
-    const known = new Map(ribbons.map(r => [r.id, r]));
-    const seen = new Set();
-    const out = [];
-    for (const entry of value || []) {
-      if (known.has(entry.id) && !seen.has(entry.id)) {
-        out.push({ id: entry.id, visible: entry.visible !== false });
-        seen.add(entry.id);
-      }
-    }
-    for (const r of ribbons) {
-      if (!seen.has(r.id)) out.push({ id: r.id, visible: true });
-    }
-    return out;
-  }, [value, ribbons]);
+  const normalised = useMemo(
+    () => reconcileRibbonOrder(value, ribbons.map(r => r.id)),
+    [value, ribbons],
+  );
 
   function update(next) {
     onChange(next);

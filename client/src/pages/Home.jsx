@@ -9,6 +9,7 @@ import { useUserPref } from '../context/PreferencesContext';
 import MangaCard from '../components/MangaCard';
 import { fmtSpan, withExtraLabel } from '../utils/format';
 import { shuffleWithSeed } from '../utils/shuffle';
+import { reconcileRibbonOrder } from '../utils/ribbonOrder';
 import './Library.css';
 import './Home.css';
 
@@ -38,6 +39,7 @@ const DEFAULT_GENRE_MIN_SCORE      = 7;
 const DEFAULT_RIBBON_ORDER = [
   { id: 'continue', visible: true },
   { id: 'recent',   visible: true },
+  { id: 'updated',  visible: true },
   { id: 'discover', visible: true },
   { id: 'gallery',  visible: true },
   { id: 'genres',   visible: true },
@@ -333,7 +335,11 @@ export default function Home() {
   const [discoverVisibleCount] = useUserPref('home_discover_visible_count', DEFAULT_DISCOVER_VISIBLE);
 
   // Layout prefs
-  const [ribbonOrder]        = useUserPref('home_ribbon_order', DEFAULT_RIBBON_ORDER);
+  const [savedRibbonOrder]   = useUserPref('home_ribbon_order', DEFAULT_RIBBON_ORDER);
+  const ribbonOrder = useMemo(
+    () => reconcileRibbonOrder(savedRibbonOrder, DEFAULT_RIBBON_ORDER.map(r => r.id)),
+    [savedRibbonOrder],
+  );
   const [resumeHeroEnabled]  = useUserPref('home_resume_hero_enabled', true);
   const [genreRibbonCount]   = useUserPref('home_genre_ribbon_count', 4);
   const [recentWindowHours]  = useUserPref('home_recent_window_hours', 0);
@@ -527,6 +533,7 @@ export default function Home() {
       if (!r.visible) continue;
       if (r.id === 'continue' && continueRest.length > 0) return 'continue';
       if (r.id === 'recent' && (data.recently_added?.length ?? 0) > 0) return 'recent';
+      if (r.id === 'updated' && (data.recently_updated?.length ?? 0) > 0) return 'updated';
       if (r.id === 'discover' && discoverVisible.length > 0) return 'discover';
       if (r.id === 'genres' && genreRibbonsVisible.length > 0) return 'genres';
     }
@@ -680,6 +687,7 @@ export default function Home() {
             {data.continue_reading.length === 0
               && data.discover_candidates.length === 0
               && (data.recently_added?.length ?? 0) === 0
+              && (data.recently_updated?.length ?? 0) === 0
               && data.art_gallery.length === 0
               && data.favorite_genres_ribbons.length === 0 ? (
               <div className="home-empty">
@@ -698,9 +706,7 @@ export default function Home() {
 
                 {/* Ribbons render in the order the user picked in Settings.
                     Each entry is { id, visible }; hidden entries are skipped.
-                    Unknown ids are dropped; missing ids fall through to the
-                    DEFAULT_RIBBON_ORDER positions courtesy of RibbonOrderEditor's
-                    persistence shape. */}
+                    reconcileRibbonOrder handles unknown and missing ids. */}
                 {ribbonOrder.filter(r => r.visible).map(r => {
                   switch (r.id) {
                     case 'continue':
@@ -727,6 +733,18 @@ export default function Home() {
                               key={m.id}
                               manga={m}
                               eager={firstEagerRibbonId === 'recent' && i === 0}
+                            />
+                          ))}
+                        </Ribbon>
+                      ) : null;
+                    case 'updated':
+                      return data.recently_updated?.length > 0 ? (
+                        <Ribbon key="updated" title="Recently Updated">
+                          {data.recently_updated.map((m, i) => (
+                            <MangaTile
+                              key={m.id}
+                              manga={m}
+                              eager={firstEagerRibbonId === 'updated' && i === 0}
                             />
                           ))}
                         </Ribbon>

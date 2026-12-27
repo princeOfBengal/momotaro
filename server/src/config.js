@@ -18,6 +18,19 @@ module.exports = {
   // request (and the DB warm pass) win the disk before the scan's read /
   // thumbnail I/O ramps up. `0` restores the old immediate-scan behaviour.
   SCAN_STARTUP_DELAY_MS: parseInt(process.env.SCAN_STARTUP_DELAY_MS || '15000', 10),
+
+  // ── File watcher ────────────────────────────────────────────────────────
+  // Series added or updated within this many days get a live watch on their
+  // folder. `0` treats every series as active.
+  WATCH_ACTIVE_DAYS: parseInt(process.env.WATCH_ACTIVE_DAYS || '120', 10),
+  // Most series watched live at once, most recently active first. Matters right
+  // after importing a large library, when everything counts as recent. `0`
+  // disables live watches, leaving only the sweep.
+  WATCH_MAX_SERIES: parseInt(process.env.WATCH_MAX_SERIES || '2000', 10),
+  // How often to check every series folder for new chapters: one stat per
+  // folder. `0` disables the sweep (e.g. to let NAS disks sleep).
+  WATCH_SWEEP_INTERVAL_MS: parseInt(process.env.WATCH_SWEEP_INTERVAL_MS || '3600000', 10),
+
   REQUEST_DELAY_MS: parseInt(process.env.REQUEST_DELAY_MS || '700', 10),
 
   // ── DB memory management ────────────────────────────────────────────────

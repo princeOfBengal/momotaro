@@ -1515,7 +1515,7 @@ Request-body limit is raised to **64 MB** on the server (`express.json({ limit: 
 | `settings` | Upsert by key. Existing keys not in the import payload are left alone. |
 | `device_anilist_sessions` | Replaced wholesale. |
 | `libraries` | Upsert by `path` — name and `show_in_all` refresh, existing path is preserved. |
-| `manga_metadata` | UPDATE-only. The import never creates manga rows — the scanner is the authority on what manga exist. If a manga at the given `path` is not in the DB yet, a warning is emitted. |
+| `manga_metadata` | UPDATE-only. The import never creates manga rows — the scanner is the authority on what manga exist. If a manga at the given `path` is not in the DB yet, a warning is emitted. Each source's rating is restored and `score` is recomputed as their average. Older backups carry only `score`: it is credited to the displayed source (or the local rating), unless it already matches the ratings in the DB, which are then kept. |
 | `reading_lists` | Non-default lists are wiped and re-inserted; `reading_list_manga` is fully replaced. Built-in lists (Favorites, Want to Read) keep their row but their memberships are re-populated. |
 | `progress` | Upsert by `manga_id`. `current_chapter_folder` / `completed_chapter_folders` are remapped to chapter IDs in the target DB. Missing chapters are dropped silently from `completed_chapters`. |
 | `art_gallery` | Wiped and re-inserted. Entries whose `(manga_path, chapter_folder, page_index)` cannot be resolved are skipped. |

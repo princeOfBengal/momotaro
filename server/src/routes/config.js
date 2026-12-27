@@ -4,9 +4,41 @@ const { asyncWrapper } = require('../middleware/asyncWrapper');
 const cbzCacheSchedule = require('../scanner/cbzCacheSchedule');
 const cbzCache = require('../scanner/cbzCache');
 const { sweepOrphanGalleryThumbs } = require('../scanner/galleryThumbs');
-const { safeJsonParse } = require('../utils');
+const { safeJsonParse, computeAggregateScore } = require('../utils');
 
 const router = express.Router();
+
+/**
+ * Ratings to store for an imported manga: the per-source columns plus `score`,
+ * their average. `current` is the row being overwritten.
+ *
+ * Backups made before the per-source ratings were included only have the
+ * average. If it matches the ratings already in the DB, those are kept. If not,
+ * it's credited to the displayed source (or to the local rating), as in
+ * backfillPerSourceScores; otherwise the next metadata change would recompute
+ * `score` without it.
+ */
+function importedRatings(m, current) {
+  const valid = (v) => (Number.isFinite(v) && v >= 0 && v <= 10 ? v : null);
+  const ratings = {
+    anilist_score:      valid(m.anilist_score),
+    mal_score:          valid(m.mal_score),
+    mangaupdates_score: valid(m.mangaupdates_score),
+    local_score:        valid(m.local_score),
+  };
+  const score = valid(m.score);
+  if (score !== null && Object.values(ratings).every(v => v === null)) {
+    if (computeAggregateScore(current) === computeAggregateScore({ local_score: score })) {
+      for (const col of Object.keys(ratings)) ratings[col] = current[col];
+    } else {
+      const col = {
+        anilist: 'anilist_score', myanimelist: 'mal_score', mangaupdates: 'mangaupdates_score',
+      }[m.metadata_source] || 'local_score';
+      ratings[col] = score;
+    }
+  }
+  return { ...ratings, score: computeAggregateScore(ratings) };
+}
 
 // Current export-file schema version.
 //   v1 — pre user-accounts: global progress / reading_lists, device_anilist_sessions.
@@ -71,6 +103,7 @@ router.get('/admin/export-config', asyncWrapper(async (req, res) => {
   const mangaRows = db.prepare(`
     SELECT id, path, title, description, status, year, genres,
            anilist_id, mal_id, mangaupdates_id, doujinshi_id, score, author,
+           anilist_score, mal_score, mangaupdates_score, local_score,
            metadata_source, track_volumes,
            cover_image, cover_user_set,
            anilist_cover, original_cover, mal_cover, mangaupdates_cover, doujinshi_cover
@@ -92,6 +125,10 @@ router.get('/admin/export-config', asyncWrapper(async (req, res) => {
     mangaupdates_id:    m.mangaupdates_id,
     doujinshi_id:       m.doujinshi_id,
     score:              m.score,
+    anilist_score:      m.anilist_score,
+    mal_score:          m.mal_score,
+    mangaupdates_score: m.mangaupdates_score,
+    local_score:        m.local_score,
     author:             m.author,
     metadata_source:    m.metadata_source,
     track_volumes:      m.track_volumes,
@@ -363,6 +400,10 @@ router.post('/admin/import-config', asyncWrapper(async (req, res) => {
           mangaupdates_id    = ?,
           doujinshi_id       = ?,
           score              = ?,
+          anilist_score      = ?,
+          mal_score          = ?,
+          mangaupdates_score = ?,
+          local_score        = ?,
           author             = ?,
           metadata_source    = COALESCE(?, metadata_source),
           track_volumes      = COALESCE(?, track_volumes),
@@ -376,12 +417,16 @@ router.post('/admin/import-config', asyncWrapper(async (req, res) => {
           updated_at         = unixepoch()
         WHERE id = ?
       `);
+      const currentRatings = db.prepare(
+        'SELECT anilist_score, mal_score, mangaupdates_score, local_score FROM manga WHERE id = ?'
+      );
       for (const m of payload.manga_metadata) {
         const id = mangaIdByPath.get(m?.path);
         if (!id) {
           if (m?.path) warnings.push(`manga_metadata: no manga at path ${m.path} — run a scan first`);
           continue;
         }
+        const ratings = importedRatings(m, currentRatings.get(id));
         upd.run(
           m.title ?? null,
           m.description ?? null,
@@ -392,7 +437,11 @@ router.post('/admin/import-config', asyncWrapper(async (req, res) => {
           Number.isFinite(m.mal_id)          ? m.mal_id          : null,
           Number.isFinite(m.mangaupdates_id) ? m.mangaupdates_id : null,
           m.doujinshi_id ?? null,
-          Number.isFinite(m.score) ? m.score : null,
+          ratings.score,
+          ratings.anilist_score,
+          ratings.mal_score,
+          ratings.mangaupdates_score,
+          ratings.local_score,
           m.author ?? null,
           m.metadata_source ?? null,
           Number.isFinite(m.track_volumes) ? m.track_volumes : null,

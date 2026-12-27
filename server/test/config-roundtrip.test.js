@@ -9,6 +9,8 @@
  *      device_anilist_sessions) imports cleanly, folding everything onto the
  *      default user — and crucially the reading_lists insert does NOT throw on
  *      the new UNIQUE(user_id, name) constraint.
+ *   3. Per-source ratings survive a restore, and backups made before they were
+ *      included still restore a usable rating.
  *
  * Requires a working better-sqlite3 binding (run in the server's normal
  * runtime / Docker):
@@ -116,6 +118,49 @@ async function main() {
   const sess = db.prepare('SELECT * FROM user_anilist_sessions WHERE user_id = ?').get(DEFAULT_USER_ID);
   assert.ok(sess && sess.anilist_token === 'tokV1', 'v1 device session folded onto default user');
   console.log('config-roundtrip.test.js: v1 backward-compat passed');
+
+  // 4) Per-source ratings.
+  const RATING_COLS = ['anilist_score', 'mal_score', 'mangaupdates_score', 'local_score'];
+  const setRatings = (source, score, ratings) => db.prepare(`
+    UPDATE manga SET metadata_source = ?, score = ?, ${RATING_COLS.map(c => `${c} = ?`).join(', ')} WHERE id = 10
+  `).run(source, score, ...RATING_COLS.map(c => ratings[c] ?? null));
+  const getRatings = () => db.prepare(`SELECT score, ${RATING_COLS.join(', ')} FROM manga WHERE id = 10`).get();
+  const none = { anilist_score: null, mal_score: null, mangaupdates_score: null, local_score: null };
+  const importManga = async (entry) => {
+    const res = await fetch(`${base}/api/admin/import-config`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, manga_metadata: [entry] }),
+    });
+    assert.equal(res.status, 200, 'ratings import 200');
+    return getRatings();
+  };
+
+  setRatings('anilist', 7.7, { anilist_score: 9, mal_score: 7, local_score: 7 });
+  const rated = getRatings();
+  const entry = (await (await fetch(`${base}/api/admin/export-config`)).json())
+    .manga_metadata.find(m => m.path === MPATH);
+  setRatings('none', null, {});
+  assert.deepEqual(await importManga(entry), rated, 'every rating restored');
+
+  // Older backups only have the average.
+  const old = { ...entry, score: 8 };
+  for (const c of RATING_COLS) delete old[c];
+  setRatings('none', null, {});
+  assert.deepEqual(await importManga(old), { ...none, score: 8, anilist_score: 8 },
+    'old backup: score credited to the displayed source');
+  setRatings('none', null, {});
+  assert.deepEqual(await importManga({ ...old, metadata_source: 'local' }), { ...none, score: 8, local_score: 8 },
+    'old backup: no provider displayed, so kept as the local rating');
+  setRatings('anilist', 8, { anilist_score: 9, mal_score: 7 });
+  assert.deepEqual(await importManga(old), { ...none, score: 8, anilist_score: 9, mal_score: 7 },
+    'old backup: ratings already matching its average are kept');
+
+  setRatings('anilist', 9, { anilist_score: 9 });
+  assert.deepEqual(await importManga({ ...old, score: null }), { ...none, score: null }, 'unrated entry clears ratings');
+  setRatings('none', null, {});
+  assert.deepEqual(await importManga({ ...entry, anilist_score: 'junk', mal_score: 99, local_score: 6 }),
+    { ...none, score: 6, local_score: 6 }, 'invalid ratings ignored');
+  console.log('config-roundtrip.test.js: per-source ratings passed');
 
   srv.close();
   db.close();

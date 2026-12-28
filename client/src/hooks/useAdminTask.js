@@ -196,7 +196,9 @@ export function useAdminTask({
         if (taskState) {
           applyState(taskState);
         } else {
-          // Server didn't echo the state — fall back to a status fetch.
+          // No state echoed: the server refused for another reason (e.g. a
+          // scan is running). Show why, and pick up any existing task.
+          if (json?.error) setLastError(json.error);
           fetchStatus();
         }
         return;

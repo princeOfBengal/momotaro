@@ -2,11 +2,23 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../../api/client';
 import { appAlert, appConfirm } from '../../dialog/dialogService';
 import { useAdminTaskButton } from '../../hooks/useAdminTaskButton';
-import { formatNextRun } from '../../utils/format';
+import { formatBytes, formatNextRun } from '../../utils/format';
 import '../Settings.css';
 
 const GB = 1024 * 1024 * 1024;
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+// One line per kind of leftover found by a cleanup or its preview.
+function cleanupLines(r) {
+  const line = (n, one, many) => (n > 0 ? [`${n.toLocaleString()} ${n === 1 ? one : many}`] : []);
+  return [
+    ...line(r.covers.count,         'unused cover image',         'unused cover images'),
+    ...line(r.metadata.count,       'unused metadata record',     'unused metadata records'),
+    ...line(r.gallery_thumbs.count, 'unused gallery thumbnail',   'unused gallery thumbnails'),
+    ...line(r.cbz_cache.count,      'unused CBZ cache folder',    'unused CBZ cache folders'),
+    ...line(r.broken_links,         'broken link in the database', 'broken links in the database'),
+  ];
+}
 
 export default function DatabaseSection() {
   const [cacheSize, setCacheSize] = useState(null);   // bytes | null = loading
@@ -86,6 +98,48 @@ export default function DatabaseSection() {
     formatResult: r => r
       ? `Compacted: ${fmtMB(r.size_before_bytes)} → ${fmtMB(r.size_after_bytes)}`
       : 'Done',
+  });
+
+  // Ask the server what a cleanup would remove, and turn that into the
+  // confirmation text. Returning null leaves the task unstarted.
+  const [checkingCleanup, setCheckingCleanup] = useState(false);
+  async function confirmCleanup() {
+    setCheckingCleanup(true);
+    let preview;
+    try {
+      preview = await api.previewDataCleanup();
+    } catch (err) {
+      await appAlert(`Could not check the data folder: ${err.message}`);
+      return null;
+    } finally {
+      setCheckingCleanup(false);
+    }
+    const kept = preview.other_items.length > 0
+      ? '\n\nThese items were not created by Momotaro and will be left alone:\n' +
+        preview.other_items.map(name => `• ${name}`).join('\n')
+      : '';
+    if (preview.total_items === 0) {
+      await appAlert(`The data folder is already clean.${kept}`);
+      return null;
+    }
+    return `Remove everything Momotaro no longer uses? This frees ${formatBytes(preview.freed_bytes)}.\n\n` +
+      cleanupLines(preview).map(l => `• ${l}`).join('\n') + kept;
+  }
+
+  const cleanupTask = useAdminTaskButton({
+    startUrl:       '/api/admin/cleanup-data',
+    statusUrl:      '/api/admin/cleanup-data/status',
+    idleLabel:      checkingCleanup ? 'Checking…' : 'Clean Up',
+    runningLabel:   'Cleaning up',
+    disabled:       checkingCleanup,
+    confirmMessage: confirmCleanup,
+    confirmOptions: { danger: true, okLabel: 'Clean Up' },
+    formatResult:   r => r
+      ? `Freed ${formatBytes(r.freed_bytes)}` +
+        (r.total_items > 0 ? `: ${cleanupLines(r).join(', ')}` : '') +
+        (r.errors ? `; ${r.errors} could not be removed (see System Logs)` : '')
+      : 'Done',
+    onDone:         refreshCacheSize,
   });
 
   useEffect(() => {
@@ -517,6 +571,23 @@ export default function DatabaseSection() {
           >
             Export Series List
           </button>
+        </div>
+      </div>
+
+      {/* Data Folder Cleanup */}
+      <div className="settings-card" style={{ marginBottom: 16 }}>
+        <div className="db-op-row">
+          <div className="db-op-info">
+            <p className="db-op-title">Clean Up Data Folder</p>
+            <p className="db-op-desc">
+              Removes covers, saved metadata and cached pages left behind by series that were
+              deleted or unlinked, and fixes database entries that point at missing files. You'll
+              see what was found before anything is removed. Your manga files, reading progress
+              and any files you added to the data folder yourself are never touched.
+            </p>
+            {cleanupTask.badge}
+          </div>
+          {cleanupTask.button}
         </div>
       </div>
 

@@ -10,6 +10,8 @@ const { reinforceAllCovers } = require('../scanner/coverResolver');
 const cbzCache = require('../scanner/cbzCache');
 const cbzCacheSchedule = require('../scanner/cbzCacheSchedule');
 const taskRegistry = require('../admin/taskRegistry');
+const { cleanupData } = require('../admin/dataCleanup');
+const { getScanStatus } = require('../scanner/libraryScanner');
 const { csvEscape, chapterOrderSql } = require('../utils');
 
 const router = express.Router();
@@ -366,6 +368,49 @@ router.post('/admin/vacuum-db', asyncWrapper(async (req, res) => {
 
 router.get('/admin/vacuum-db/status', asyncWrapper(async (req, res) => {
   res.json({ data: taskRegistry.get('vacuum-db', null) });
+}));
+
+// ── Data Folder Cleanup ───────────────────────────────────────────────────────
+//
+// Removes files in the data folder that nothing in the database uses (covers
+// and cached metadata of deleted or unlinked series, orphaned gallery
+// thumbnails and CBZ cache folders) and database rows that point at something
+// that no longer exists. See admin/dataCleanup.js for the exact rules.
+//
+// Both endpoints refuse to run during a library scan, which is itself adding
+// and removing the rows the cleanup checks against.
+
+const SCAN_RUNNING_ERROR = 'A library scan is running. Try again when it finishes.';
+
+// GET /api/admin/cleanup-data/preview — what a cleanup would remove. Read-only.
+router.get('/admin/cleanup-data/preview', asyncWrapper(async (req, res) => {
+  if (getScanStatus().running) return res.status(409).json({ error: SCAN_RUNNING_ERROR });
+  res.json({ data: await cleanupData(getDb(), { dryRun: true }) });
+}));
+
+// POST /api/admin/cleanup-data — returns 202; poll /status for the result.
+router.post('/admin/cleanup-data', asyncWrapper(async (req, res) => {
+  if (getScanStatus().running) return res.status(409).json({ error: SCAN_RUNNING_ERROR });
+  const result = taskRegistry.start('cleanup-data', null, async (report) => {
+    const r = await cleanupData(getDb(), { report });
+    console.log(
+      `[Admin] Data cleanup: removed ${r.covers.count} cover(s), ` +
+      `${r.metadata.count} metadata record(s), ` +
+      `${r.gallery_thumbs.count} gallery thumbnail(s), ` +
+      `${r.cbz_cache.count} CBZ cache folder(s); ` +
+      `fixed ${r.broken_links} broken link(s); ` +
+      `freed ${(r.freed_bytes / 1024 / 1024).toFixed(1)} MB, ${r.errors} errors`
+    );
+    return r;
+  });
+  if (!result.ok) {
+    return res.status(409).json({ error: 'Cleanup already in progress', status: result.state });
+  }
+  res.status(202).json({ data: { status: result.state } });
+}));
+
+router.get('/admin/cleanup-data/status', asyncWrapper(async (req, res) => {
+  res.json({ data: taskRegistry.get('cleanup-data', null) });
 }));
 
 // ── Series List Export ───────────────────────────────────────────────────────

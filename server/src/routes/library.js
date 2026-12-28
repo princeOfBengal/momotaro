@@ -4,8 +4,9 @@ const path = require('path');
 const config = require('../config');
 const { getDb } = require('../db/database');
 const { runFullScan, scanLibrary, getScanStatus } = require('../scanner/libraryScanner');
-const { thumbnailPath, thumbnailUrl } = require('../scanner/thumbnailPaths');
+const { thumbnailUrl } = require('../scanner/thumbnailPaths');
 const { galleryThumbUrl } = require('../scanner/galleryThumbs');
+const { deleteSeriesRows, removeSeriesFiles } = require('../scanner/seriesFiles');
 const { addLibraryWatch, removeLibraryWatch } = require('../watcher');
 const { asyncWrapper } = require('../middleware/asyncWrapper');
 const { requireAdmin } = require('../middleware/auth');
@@ -215,10 +216,14 @@ router.delete('/libraries/:id', requireAdmin, asyncWrapper(async (req, res) => {
 
   // ON DELETE SET NULL on manga.library_id — manually delete manga so cascade
   // removes chapters/pages/progress
-  db.prepare('DELETE FROM manga WHERE library_id = ?').run(library.id);
+  const mangaIds = db.prepare('SELECT id FROM manga WHERE library_id = ?').pluck().all(library.id);
+  const deleted = deleteSeriesRows(db, mangaIds);
   db.prepare('DELETE FROM libraries WHERE id = ?').run(library.id);
 
   res.json({ message: 'Library deleted' });
+
+  // After responding: a big library can have tens of thousands of covers.
+  await removeSeriesFiles(db, deleted);
 }));
 
 // POST /api/libraries/:id/scan — scan a specific library
@@ -977,12 +982,7 @@ router.delete('/manga/:id', asyncWrapper(async (req, res) => {
   if (cbzIds.length > 0) cbzCache.cancelChapters(cbzIds, 'Manga removed');
 
   // Remove from DB — CASCADE deletes chapters, pages, progress
-  db.prepare('DELETE FROM manga WHERE id = ?').run(manga.id);
-
-  // Delete thumbnail
-  if (manga.cover_image) {
-    try { fs.unlinkSync(thumbnailPath(manga.cover_image)); } catch (_) {}
-  }
+  const deleted = deleteSeriesRows(db, [manga.id]);
 
   // Delete the manga folder on disk
   if (manga.path) {
@@ -993,6 +993,10 @@ router.delete('/manga/:id', asyncWrapper(async (req, res) => {
       console.warn(`[Delete] Could not remove manga folder: ${err.message}`);
     }
   }
+
+  // Covers and saved metadata. After the folder, so nothing can rescan the
+  // series between its rows and its folder going away.
+  await removeSeriesFiles(db, deleted);
 
   res.json({ message: 'Deleted' });
 }));

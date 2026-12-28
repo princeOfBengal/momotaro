@@ -11,6 +11,7 @@ const { reinforceAllCovers } = require('./coverResolver');
 const { enforceMetadataPriorityForLibrary } = require('../routes/metadata');
 const cbzCache = require('./cbzCache');
 const { sweepOrphanGalleryThumbs } = require('./galleryThumbs');
+const { deleteSeriesRows, removeSeriesFiles } = require('./seriesFiles');
 
 // Concurrency knobs.
 //   MANGA_CONCURRENCY — how many manga directories we walk in parallel. Sharp
@@ -94,7 +95,7 @@ function naturalSort(a, b) {
 }
 
 /**
- * Delete a manga record and its thumbnail file.
+ * Delete a manga record with its covers and saved metadata.
  * CASCADE on the DB handles chapters / pages / progress automatically.
  *
  * Before the row is deleted we collect every CBZ chapter id and call
@@ -104,7 +105,7 @@ function naturalSort(a, b) {
  * and the in-memory state slots are dropped. Without this, a delete while a
  * reader is mid-binge leaves the request hanging until the per-page timeout.
  */
-function removeManga(db, manga) {
+async function removeManga(db, manga) {
   let chapterIds = [];
   try {
     chapterIds = db.prepare(
@@ -114,10 +115,7 @@ function removeManga(db, manga) {
   if (chapterIds.length > 0) {
     cbzCache.cancelChapters(chapterIds, 'Manga removed');
   }
-  db.prepare('DELETE FROM manga WHERE id = ?').run(manga.id);
-  if (manga.cover_image) {
-    try { fs.unlinkSync(thumbnailPath(manga.cover_image)); } catch (_) {}
-  }
+  await removeSeriesFiles(db, deleteSeriesRows(db, [manga.id]));
 }
 
 /**
@@ -246,7 +244,7 @@ async function scanLibrary(library, { force = false, _fromFullScan = false } = {
     ).all(library.id);
     for (const m of libraryManga) {
       if (!fs.existsSync(m.path)) {
-        removeManga(db, m);
+        await removeManga(db, m);
         console.log(`[Scanner] Removed deleted manga: ${path.basename(m.path)}`);
       }
     }
@@ -491,7 +489,7 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
     entries = fs.readdirSync(mangaPath);
   } catch {
     const mangaRecord = db.prepare('SELECT id, cover_image FROM manga WHERE id = ?').get(mangaId);
-    if (mangaRecord) removeManga(db, mangaRecord);
+    if (mangaRecord) await removeManga(db, mangaRecord);
     if (source) {
       console.log(`[Scanner] Folder "${folderName}" unreadable — removed (${source}).`);
     }
@@ -525,7 +523,7 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
 
   if (chapterEntries.length === 0) {
     const mangaRecord = db.prepare('SELECT id, cover_image FROM manga WHERE id = ?').get(mangaId);
-    if (mangaRecord) removeManga(db, mangaRecord);
+    if (mangaRecord) await removeManga(db, mangaRecord);
     console.log(`[Scanner] Removed manga with no chapters: ${folderName}`);
     return;
   }

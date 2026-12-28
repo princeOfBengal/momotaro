@@ -18,9 +18,12 @@ function sourceDir(source) {
 // Doujinshi IDs are URL slugs which in practice are `[a-z0-9-]+`, but we
 // strip anything that could escape the cache directory (slashes, dots,
 // traversal sequences) to guarantee the filename stays inside `sourceDir`.
+function cacheFileName(id) {
+  return `${String(id).replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
+}
+
 function cachePath(source, id) {
-  const safe = String(id).replace(/[^a-zA-Z0-9_-]/g, '_');
-  return path.join(sourceDir(source), `${safe}.json`);
+  return path.join(sourceDir(source), cacheFileName(id));
 }
 
 function ensureDir(source) {
@@ -57,4 +60,4 @@ function setCached(source, id, record) {
   }
 }
 
-module.exports = { getCached, setCached };
+module.exports = { getCached, setCached, cacheFileName, CACHE_DIR };

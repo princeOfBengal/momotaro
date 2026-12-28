@@ -32,7 +32,8 @@ export function useAdminTaskButton({
   idleLabel,
   runningLabel = 'Running',
   formatResult,            // (result) => string
-  confirmMessage,          // optional appConfirm() text before start
+  confirmMessage,          // optional appConfirm() text before start, or an
+                           // async function returning it (null = don't start)
   confirmOptions,          // optional appConfirm() options ({ danger, okLabel })
   buttonClassName = 'btn btn-ghost btn-sm',
   buttonStyle     = { flexShrink: 0, alignSelf: 'flex-start' },
@@ -67,7 +68,10 @@ export function useAdminTaskButton({
   }, [task.isDone, task.result, onDone]);
 
   async function handleClick() {
-    if (confirmMessage && !(await appConfirm(confirmMessage, confirmOptions))) return;
+    if (confirmMessage) {
+      const message = typeof confirmMessage === 'function' ? await confirmMessage() : confirmMessage;
+      if (!message || !(await appConfirm(message, confirmOptions))) return;
+    }
     try { await task.start(); } catch (_) { /* surfaced via task.lastError */ }
   }
 

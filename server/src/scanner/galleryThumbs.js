@@ -166,13 +166,13 @@ function removeGalleryThumbs(pageId) {
 }
 
 /**
- * Reap thumbnails whose gallery row is gone (manga/chapter/page cascade,
- * config import) or whose chapter archive has since been replaced. Also
- * clears leftover .tmp files from a crash mid-write.
+ * Paths of thumbnails whose gallery row is gone (manga/chapter/page cascade,
+ * config import) or whose chapter archive has since been replaced, plus
+ * leftover .tmp files from a crash mid-write.
  */
-function sweepOrphanGalleryThumbs(db) {
+function listOrphanGalleryThumbs(db) {
   let shards;
-  try { shards = fs.readdirSync(GALLERY_DIR, { withFileTypes: true }); } catch { return 0; }
+  try { shards = fs.readdirSync(GALLERY_DIR, { withFileTypes: true }); } catch { return []; }
 
   const live = new Set(
     db.prepare(`
@@ -181,7 +181,7 @@ function sweepOrphanGalleryThumbs(db) {
     `).all().map(r => `${r.page_id}_${versionFor(r.file_mtime)}.webp`)
   );
 
-  let removed = 0;
+  const orphans = [];
   for (const shard of shards) {
     if (!shard.isDirectory()) continue;
     const dir = path.join(GALLERY_DIR, shard.name);
@@ -189,11 +189,19 @@ function sweepOrphanGalleryThumbs(db) {
     try { names = fs.readdirSync(dir); } catch { continue; }
     for (const name of names) {
       if (live.has(name)) continue;
-      const full = path.join(dir, name);
       // Leave an in-progress write alone; generate() renames it shortly.
       if (name.endsWith('.tmp') && inFlight.size > 0) continue;
-      try { fs.unlinkSync(full); removed++; } catch { /* already gone */ }
+      orphans.push(path.join(dir, name));
     }
+  }
+  return orphans;
+}
+
+/** Delete everything listOrphanGalleryThumbs finds. Returns the count. */
+function sweepOrphanGalleryThumbs(db) {
+  let removed = 0;
+  for (const file of listOrphanGalleryThumbs(db)) {
+    try { fs.unlinkSync(file); removed++; } catch { /* already gone */ }
   }
   if (removed > 0) console.log(`[Gallery] Removed ${removed} orphaned gallery thumbnail(s).`);
   return removed;
@@ -204,6 +212,7 @@ module.exports = {
   galleryThumbUrl,
   ensureGalleryThumb,
   removeGalleryThumbs,
+  listOrphanGalleryThumbs,
   sweepOrphanGalleryThumbs,
   GALLERY_DIR,
 };

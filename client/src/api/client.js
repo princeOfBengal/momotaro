@@ -650,6 +650,8 @@ const _rawApi = {
   regenerateThumbnails: () => apiFetch('/api/admin/regenerate-thumbnails', { method: 'POST' }),
   resetThumbnails:      () => apiFetch('/api/admin/reset-thumbnails',      { method: 'POST' }),
   vacuumDb: () => apiFetch('/api/admin/vacuum-db', { method: 'POST' }),
+  // Read-only, but walks the whole data folder, so allow for a slow disk.
+  previewDataCleanup: () => apiFetch('/api/admin/cleanup-data/preview', { timeoutMs: 300_000 }),
 
   // Config backup (export/import). Routed through _adminDownload so the
   // X-Admin-Token header rides along — `requireAdmin` is mount-line on

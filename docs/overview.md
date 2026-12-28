@@ -49,6 +49,7 @@ momotaro/
 │       ├── downloader/queue.js   # Persistent FIFO download queue for the Third Party Sourcing flow
 │       ├── scheduler/            # Per-manga `manga_schedules` poll loop and run-now worker
 │       ├── auth/                 # Sessions + auth primitives — `adminSession`, `userSession`, `loginLockout` / `pinLockout`, `rateLimit`, `connectionLog`, `crypto` (scrypt password hash + token gen), `ipEnrichment`, `userAgent`
+│       ├── admin/dataCleanup.js  # Removes data-folder files and DB links nothing uses any more
 │       ├── admin/taskRegistry.js # Shared task primitive for async admin actions (vacuum, cache wipe, reset/regenerate thumbnails) — in-memory state with optional `admin_tasks` mirroring
 │       ├── network/upnp.js       # UPnP IGD client driving the Port Forwarding admin UI
 │       ├── middleware/           # `asyncWrapper`, `auth` (network gate, admin gate), `userAuth` (per-user gate), `requestLogger`, central error handler

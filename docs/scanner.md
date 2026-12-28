@@ -9,6 +9,7 @@ The scanner turns filesystem folders and CBZ files into database records.
 | [server/src/scanner/libraryScanner.js](../server/src/scanner/libraryScanner.js) | Main scanner — walks directories, upserts DB rows, generates thumbnails |
 | [server/src/scanner/chapterParser.js](../server/src/scanner/chapterParser.js) | Parses chapter/volume numbers from names; lists and streams CBZ entries via `yauzl` |
 | [server/src/scanner/thumbnailGenerator.js](../server/src/scanner/thumbnailGenerator.js) | Generates WebP cover images via Sharp (accepts either a filesystem path or a CBZ entry descriptor) |
+| [server/src/scanner/seriesFiles.js](../server/src/scanner/seriesFiles.js) | Deletes a series: its rows, covers and saved metadata. Shared by the delete routes and scan pruning |
 | [server/src/scanner/galleryThumbs.js](../server/src/scanner/galleryThumbs.js) | Downscaled Art Gallery thumbnails, built from a single CBZ entry or folder image without touching the CBZ cache, plus the orphan sweep (see [api.md § Gallery thumbnails](./api.md#gallery-thumbnails)) |
 | [server/src/scanner/coverResolver.js](../server/src/scanner/coverResolver.js) | Active-cover priority resolver. Used by `applyMetadataToManga`, `POST /api/admin/reset-thumbnails`, and the post-scan reinforcement pass. See [Cover Priority](#cover-priority). |
 | [server/src/scanner/localMetadata.js](../server/src/scanner/localMetadata.js) | Reads JSON sidecar (generic + scraper `primary_title` format) and `ComicInfo.xml` metadata from manga folders |
@@ -572,7 +573,7 @@ After building the list of valid chapter entries on disk, any DB chapter whose `
 
 **Deleted folder (library-level pass):** After `scanLibrary` finishes iterating over all currently-present directories, it queries all manga belonging to that library and deletes any whose `path` no longer exists on disk. This handles the case where a manga folder is deleted between full scans — the file watcher leaves removed series folders to this pass.
 
-In all pruning cases, the thumbnail file at `THUMBNAIL_DIR/<cover_image>` is also deleted. The `ON DELETE CASCADE` constraint on `chapters`, `pages`, and `progress` handles child-record cleanup automatically.
+In all pruning cases, every cover of the series in `THUMBNAIL_DIR` and its records in `metadata-cache/` are also deleted, except records another series is still linked to (see [seriesFiles.js](../server/src/scanner/seriesFiles.js)). The `ON DELETE CASCADE` constraint on `chapters`, `pages`, and `progress` handles child-record cleanup automatically.
 
 ## Thumbnail Generation
 

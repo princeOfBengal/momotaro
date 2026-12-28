@@ -148,7 +148,7 @@ params.
 | GET | `/api/libraries` | List all libraries with manga counts |
 | POST | `/api/libraries` | Create library `{ name, path }` |
 | PATCH | `/api/libraries/:id` | Update library `{ name?, path?, show_in_all? }` |
-| DELETE | `/api/libraries/:id` | Delete library and all its manga |
+| DELETE | `/api/libraries/:id` | Delete library and all its manga, including their covers and saved metadata. Manga files are kept. |
 | POST | `/api/libraries/:id/scan` | Trigger manual scan of one library |
 | POST | `/api/manga/:id/scan` | Re-scan a single manga directory (used by the watcher path and the Refresh button on MangaDetail) |
 | POST | `/api/scan` | Trigger full scan of all libraries (returns 409 if already running) |
@@ -203,7 +203,7 @@ Response shape:
 | GET  | `/api/manga/:id/thumbnail-options` | List all thumbnail choices: anilist, original, history, chapter first pages (each annotated with its pre-generated cover when available) |
 | POST | `/api/manga/:id/set-thumbnail` | Set thumbnail from a page `{ page_id }` or saved file `{ saved_filename }` |
 | POST | `/api/manga/:id/generate-chapter-covers` | Render a 300×430 WebP from the first page of every chapter and save each into `thumbnail_history` (idempotent per chapter); does not change the active cover |
-| DELETE | `/api/manga/:id` | Remove manga from DB and delete files on disk |
+| DELETE | `/api/manga/:id` | Remove manga from DB and delete its files on disk, along with its covers and saved metadata (a metadata record another series is linked to is kept) |
 
 ### Discover Similar Manga (`GET /api/manga/:id/similar`)
 
@@ -1370,6 +1370,9 @@ across restarts.
 | GET | `/api/admin/reset-thumbnails/status` | Status companion for the reset-thumbnails runner |
 | POST | `/api/admin/vacuum-db` | **Async** — returns `202` and runs `VACUUM` in the background. Persisted across restarts (the one task whose state survives in `admin_tasks`). |
 | GET | `/api/admin/vacuum-db/status` | Status companion for the vacuum-db runner; survives a restart via the persisted `admin_tasks` row (flipped from `running` to `interrupted` at boot if the server died mid-VACUUM). |
+| GET | `/api/admin/cleanup-data/preview` | What a data folder cleanup would remove. Read-only. `409` during a library scan. |
+| POST | `/api/admin/cleanup-data` | **Async** — returns `202`. Deletes files in the data folder that the database no longer uses and fixes broken links in the database. `409` during a library scan. See [Data Folder Cleanup](#data-folder-cleanup). |
+| GET | `/api/admin/cleanup-data/status` | Status companion for the cleanup-data runner |
 | GET | `/api/admin/tasks/list` | Snapshot of every long-running admin task currently in the in-process registry (vacuum, cache wipe, reset thumbnails, regenerate, per-manga / per-library optimize). Powers the [`AdminTaskBanner`](../client/src/components/AdminTaskBanner.jsx). |
 | GET | `/api/admin/export-series-list` | Download a CSV listing every manga (`Library, Series Name (AniList/MAL/MangaUpdates/Doujinshi), Folder path, # chapters, # volumes, Author`). Per-source title cells are read from the on-disk per-source metadata cache — never re-pings any upstream. `Content-Disposition: attachment; filename="momotaro-series-list-<date>.csv"`. Fetched via `_adminDownload` for the same reason as `/admin/export-config`. |
 | GET | `/api/admin/logs` | Return the in-memory system log buffer as JSON |
@@ -1377,7 +1380,7 @@ across restarts.
 
 ### Async admin tasks
 
-The four long-running admin actions (`clear-cbz-cache`,
+The long-running admin actions (`clear-cbz-cache`, `cleanup-data`,
 `regenerate-thumbnails`, `reset-thumbnails`, `vacuum-db`) used to run
 synchronously on the request thread; on large libraries the client
 timed out before the server finished, even though the work completed.
@@ -1579,6 +1582,38 @@ Crucially this never pings any upstream — it only re-uses cover files already 
 ```json
 { "size_before_bytes": 20971520, "size_after_bytes": 14680064 }
 ```
+
+### Data Folder Cleanup
+
+Implemented in [server/src/admin/dataCleanup.js](../server/src/admin/dataCleanup.js). `GET /api/admin/cleanup-data/preview` and the finished `POST /api/admin/cleanup-data` task return the same shape:
+
+```json
+{
+  "covers":         { "count": 62, "bytes": 1587560 },
+  "metadata":       { "count": 14, "bytes": 20480 },
+  "gallery_thumbs": { "count": 0,  "bytes": 0 },
+  "cbz_cache":      { "count": 0,  "bytes": 0 },
+  "broken_links":   3,
+  "total_items":    79,
+  "freed_bytes":    1608040,
+  "errors":         0,
+  "other_items":    ["db-backup-2026-12-27"]
+}
+```
+
+| Field | What is removed |
+|---|---|
+| `covers` | Cover files of deleted series, of sources a series is no longer linked to, and generated covers of removed chapters |
+| `metadata` | `metadata-cache/<source>/<id>.json` records no series is linked to, including unused search results |
+| `gallery_thumbs` | Gallery thumbnails without a gallery entry (same rule as `sweepOrphanGalleryThumbs`) |
+| `cbz_cache` | Extracted pages of chapters that no longer exist (same rule as `auditOrphans`) |
+| `broken_links` | Database rows or columns pointing at a missing file or deleted row: cover columns, saved thumbnails, cached AniList list entries, and foreign keys broken by outside tools |
+
+- A missing active cover is rebuilt from the best cover still on disk. If there is none, `cover_image` is cleared so the next scan of the folder generates one.
+- Cover and metadata files less than 10 minutes old are skipped, since they are written just before the row that uses them.
+- Only files whose name and folder match what the server writes are deleted. Other top-level entries in the data folder are listed in `other_items` and left alone.
+- Series whose library folder is missing are kept. Pruning those is the scanner's job.
+- If the thumbnail folder has no shard folders (for example, it is not mounted), cover links in the database are left as they are.
 
 ### System Logs
 

@@ -934,6 +934,7 @@ export const offlineApi = {
   getCbzCacheSize:        unsupported('getCbzCacheSize'),
   clearCbzCache:          unsupported('clearCbzCache'),
   vacuumDb:               unsupported('vacuumDb'),
+  previewDataCleanup:     unsupported('previewDataCleanup'),
   regenerateThumbnails:   unsupported('regenerateThumbnails'),
   resetThumbnails:        unsupported('resetThumbnails'),
   getSystemLogs:          unsupported('getSystemLogs'),

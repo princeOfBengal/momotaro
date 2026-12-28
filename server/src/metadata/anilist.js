@@ -1,11 +1,14 @@
 const fetch = require('node-fetch');
 const { setCached } = require('./cache');
+const { buildSearchQueries, pickBestMatch } = require('./titleMatch');
 
 const ANILIST_URL = 'https://graphql.anilist.co';
 
 const MEDIA_FIELDS = `
   id
+  format
   title { romaji english native }
+  synonyms
   description(asHtml: false)
   status
   startDate { year }
@@ -22,18 +25,10 @@ const MEDIA_FIELDS = `
   }
 `;
 
-// `isAdult` is intentionally omitted — when no adult filter is provided
-// AniList returns both adult and non-adult results, which is what users of
-// a self-hosted personal library expect (the library scanner indexes
+// `isAdult` is intentionally omitted from every query — when no adult filter is
+// provided AniList returns both adult and non-adult results, which is what
+// users of a self-hosted personal library expect (the library scanner indexes
 // whatever the user dropped in; the metadata source should match it).
-const AUTO_SEARCH_QUERY = `
-query ($search: String) {
-  Media(search: $search, type: MANGA) {
-    ${MEDIA_FIELDS}
-  }
-}
-`;
-
 const MANUAL_SEARCH_QUERY = `
 query ($search: String, $page: Int) {
   Page(page: $page, perPage: 10) {
@@ -102,6 +97,26 @@ function updateAdaptiveDelay() {
   _adaptiveDelayMs = Math.max(ANILIST_MIN_DELAY_MS, Math.min(ANILIST_MAX_DELAY_MS, steadyMs));
 }
 
+// AniList charges one rate-limit unit per root field, so a query with ten
+// aliases costs ten. Batch requests run one at a time, spaced by their cost, so
+// they stay inside the per-minute budget even when two libraries pull at once.
+let _batchQueue   = Promise.resolve();
+let _batchReadyAt = 0;
+
+function pacedBatchRequest(cost, send) {
+  const run = _batchQueue.then(async () => {
+    const wait = _batchReadyAt - Date.now();
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    try {
+      return await send();
+    } finally {
+      _batchReadyAt = Date.now() + cost * recommendedDelayMs();
+    }
+  });
+  _batchQueue = run.catch(() => {});
+  return run;
+}
+
 function readRateHeaders(resp) {
   const limit     = parseInt(resp.headers.get('x-ratelimit-limit')     || '', 10);
   const remaining = parseInt(resp.headers.get('x-ratelimit-remaining') || '', 10);
@@ -125,10 +140,6 @@ function describeRequest(label, variables) {
       ? `mediaList(user=${variables.userId}, media=${variables.mediaId})`
       : `mutation(media=${variables.mediaId})`;
   }
-  // Aliased batch query — the variable keys s0/id0/... give away the shape
-  const keys = Object.keys(variables);
-  if (keys.length && keys.every(k => /^s\d+$/.test(k)))  return `batchSearch(n=${keys.length})`;
-  if (keys.length && keys.every(k => /^id\d+$/.test(k))) return `batchById(n=${keys.length})`;
   return 'graphql';
 }
 
@@ -175,11 +186,13 @@ async function anilistRequest(query, variables, token, { label, attempt = 0 } = 
         headers: buildHeaders(null),
         body: JSON.stringify({ query, variables }),
       });
-      if (!retry.ok) throw new Error(`AniList responded with ${retry.status}`);
+      if (!retry.ok) {
+        throw Object.assign(new Error(`AniList responded with ${retry.status}`), { statusCode: retry.status });
+      }
       return retry.json();
     }
     const msg = json?.errors?.[0]?.message || `HTTP ${resp.status}`;
-    throw new Error(`AniList: ${msg}`);
+    throw Object.assign(new Error(`AniList: ${msg}`), { statusCode: resp.status });
   }
 
   return json;
@@ -233,97 +246,20 @@ function normalizeMedia(m) {
   };
 }
 
-// Strip release-group / scanner / archive cruft from a folder-derived title
-// before sending it to a metadata source. Conservative in two directions:
-//
-//   1. We only remove tokens we recognise as non-title — we never touch
-//      alphabetic words that could be part of the actual series name.
-//   2. We run the same cleaner for every source (AniList / MAL / Doujinshi)
-//      so there's a single search string shape to reason about.
-//
-// Example: "Fruits Basket Another (2018-2022) (Digital) (1r0n)"
-//       → "Fruits Basket Another"
-function cleanSearchTitle(title) {
-  let s = String(title || '');
-
-  // ── Bracketed scanner / release-group tags ────────────────────────────────
-  // Applied repeatedly so nested brackets collapse: "[[HQ]] Title" → "Title".
-  let prev;
-  do {
-    prev = s;
-    s = s
-      .replace(/\{[^{}]*\}/g, ' ')
-      .replace(/\[[^\[\]]*\]/g, ' ')
-      .replace(/\([^()]*\)/g, ' ');
-  } while (s !== prev);
-
-  // ── Volume / chapter references ───────────────────────────────────────────
-  // "Vol.01", "Volume 3", "v01", "v01-05", "v.1" — all out.
-  s = s.replace(/\b(?:vol(?:ume)?|v)\.?\s*\d+(?:[-–.]\d+)?\b/gi, ' ');
-  // "Ch.01", "Chapter 03", "c05", "c.05".
-  s = s.replace(/\b(?:ch(?:apter)?|c)\.?\s*\d+(?:[-–.]\d+)?\b/gi, ' ');
-
-  // ── Standalone year / year-range outside any bracket ─────────────────────
-  // Matches "1997-2003" and bare "2021"; keeps numeric years that are part
-  // of the actual title (e.g. "2001 Nights") off-limits unless presented
-  // as a range, because a standalone 4-digit year in a folder name is
-  // almost always a release marker.
-  s = s.replace(/\b(?:19|20)\d{2}\s*[-–]\s*(?:19|20)\d{2}\b/g, ' ');
-
-  // ── Release-quality / status tags ─────────────────────────────────────────
-  const TAG_WORDS = [
-    'Digital', 'Physical', 'Scan', 'Scans', 'Scanned',
-    'HQ', 'HD', 'SD', 'Hi[- ]?Res', 'Hi[- ]?Quality', 'High[- ]?Quality',
-    'LQ', 'Low[- ]?Quality',
-    'Raw', 'Raws',
-    'Official', 'Unofficial', 'Fan[- ]?made',
-    'Complete', 'Completed', 'Ongoing', 'Finished',
-    'Omnibus', 'Collected', 'Collection', 'Compilation', 'Box[- ]?set',
-    'Uncensored', 'Censored',
-    'WebRip', 'Web[- ]?Rip', 'Web[- ]?dl',
-    'Fix', 'Fixed', 'Repack', 'Reupload', 'Re[- ]?scan',
-    'eng', 'English', 'ESP', 'Spanish', 'JPN', 'Japanese',
-  ];
-  const tagRe = new RegExp(`\\b(?:${TAG_WORDS.join('|')})\\b`, 'gi');
-  s = s.replace(tagRe, ' ');
-
-  // ── Normalise separators ──────────────────────────────────────────────────
-  s = s.replace(/[-_]+/g, ' ');
-  s = s.replace(/\s+/g, ' ').trim();
-
-  // Trim trailing / leading punctuation that cleaning may have exposed.
-  s = s.replace(/^[\s.,;:!?\-]+|[\s.,;:!?\-]+$/g, '').trim();
-
-  return s;
-}
-
-/** Auto-fetch: returns best single result or null. */
-async function fetchFromAniList(title, token) {
-  const search = cleanSearchTitle(title);
-  const json = await anilistRequest(AUTO_SEARCH_QUERY, { search }, token, { label: `autoSearch="${search}"` });
-  if (json.errors || !json.data?.Media) return null;
-  const record = normalizeMedia(json.data.Media);
-  if (record?.anilist_id) setCached('anilist', record.anilist_id, record);
-  return record;
-}
-
 /**
- * Batch auto-fetch: sends one GraphQL request with aliased Media queries for
- * each title and returns results in the same order as the input. Null entries
- * mean "no match"; a whole-batch failure throws.
+ * Search several titles in one GraphQL request. Returns one candidate list per
+ * query, in order.
  *
- * AniList's rate limit is per request (not per alias), so batching 5–10 titles
- * per call roughly cuts HTTP request count by that factor.
+ * Uses `Page { media }` rather than `Media(search:)` on purpose: AniList
+ * answers a `Media` lookup that finds nothing with a 404 and nulls *every*
+ * alias in the request, so one unmatched title would discard the whole batch.
+ * A `Page` with no results is just an empty list.
  */
-async function fetchBatchFromAniList(titles, token) {
-  if (!titles.length) return [];
-
-  const cleaned = titles.map(cleanSearchTitle);
-  const varDefs     = cleaned.map((_, i) => `$s${i}: String`).join(', ');
-  const aliasBlocks = cleaned
-    .map((_, i) => `q${i}: Media(search: $s${i}, type: MANGA, isAdult: false) { ...MediaFields }`)
+async function searchCandidates(queries, token) {
+  const varDefs     = queries.map((_, i) => `$s${i}: String`).join(', ');
+  const aliasBlocks = queries
+    .map((_, i) => `q${i}: Page(perPage: 10) { media(search: $s${i}, type: MANGA) { ...MediaFields } }`)
     .join('\n  ');
-
   const query = `
     query (${varDefs}) {
       ${aliasBlocks}
@@ -332,20 +268,63 @@ async function fetchBatchFromAniList(titles, token) {
       ${MEDIA_FIELDS}
     }
   `;
-  const variables = Object.fromEntries(cleaned.map((s, i) => [`s${i}`, s]));
+  const variables = Object.fromEntries(queries.map((s, i) => [`s${i}`, s]));
+  const label = queries.length === 1 ? `autoSearch="${queries[0]}"` : `batchSearch(n=${queries.length})`;
 
-  const json = await anilistRequest(query, variables, token, { label: `batchSearch(n=${cleaned.length})` });
-  // AniList populates `errors` when individual aliases return null but still
-  // returns data for the rest, so we don't bail on json.errors here.
-  if (!json.data) return titles.map(() => null);
+  const json = await anilistRequest(query, variables, token, { label });
+  // An empty search is not an error, so any reported error means lost results.
+  if (json.errors || !json.data) {
+    throw new Error(`AniList: ${json.errors?.[0]?.message || 'no data in search response'}`);
+  }
 
-  return titles.map((_, i) => {
-    const media = json.data[`q${i}`];
-    if (!media) return null;
-    const record = normalizeMedia(media);
-    if (record?.anilist_id) setCached('anilist', record.anilist_id, record);
-    return record;
-  });
+  return queries.map((_, i) => (json.data[`q${i}`]?.media || []).map(media => ({
+    media,
+    titles:   [media.title?.english, media.title?.romaji, media.title?.native],
+    synonyms: media.synonyms,
+    notManga: media.format === 'NOVEL',
+  })));
+}
+
+/** Auto-fetch: returns the best match for a title / folder name, or null. */
+async function fetchFromAniList(title, token) {
+  const [record] = await matchTitles([title], q => searchCandidates(q, token));
+  if (record instanceof Error) throw record;
+  return record;
+}
+
+/**
+ * Batch auto-fetch. Returns results in the same order as the input: a record,
+ * null for "no match", or an Error when the lookup failed. Titles that find
+ * nothing are retried together with progressively shorter queries.
+ */
+async function fetchBatchFromAniList(titles, token) {
+  return matchTitles(titles, q => pacedBatchRequest(q.length, () => searchCandidates(q, token)));
+}
+
+async function matchTitles(titles, search) {
+  const queries = titles.map(t => buildSearchQueries(t));
+  const results = titles.map(() => null);
+
+  for (let round = 0; ; round++) {
+    const pending = titles.map((_, i) => i).filter(i => !results[i] && queries[i][round]);
+    if (pending.length === 0) return results;
+
+    let candidates;
+    try {
+      candidates = await search(pending.map(i => queries[i][round]));
+    } catch (err) {
+      // Keep what earlier rounds matched; only the unresolved titles failed.
+      for (const i of pending) results[i] = err;
+      return results;
+    }
+    pending.forEach((i, n) => {
+      const match = pickBestMatch(titles[i], candidates[n]);
+      if (!match) return;
+      const record = normalizeMedia(match.media);
+      setCached('anilist', record.anilist_id, record);
+      results[i] = record;
+    });
+  }
 }
 
 /** Manual search: returns up to 10 results for user selection. */
@@ -362,51 +341,50 @@ async function searchAniList(query, token, page = 1) {
   return results;
 }
 
-/** Fetch full metadata by a known AniList ID. */
+/** Fetch full metadata by a known AniList ID, or null when it doesn't exist. */
 async function fetchByAniListId(anilistId, token) {
-  const json = await anilistRequest(FETCH_BY_ID_QUERY, { id: anilistId }, token, { label: `fetchById=${anilistId}` });
-  if (json.errors || !json.data?.Media) return null;
+  const json = await anilistRequest(FETCH_BY_ID_QUERY, { id: anilistId }, token, { label: `fetchById=${anilistId}` }).catch(err => {
+    if (err.statusCode === 404) return null; // entry was deleted upstream
+    throw err;
+  });
+  if (!json || json.errors || !json.data?.Media) return null;
   const record = normalizeMedia(json.data.Media);
   if (record?.anilist_id) setCached('anilist', record.anilist_id, record);
   return record;
 }
 
+const FETCH_BY_IDS_QUERY = `
+query ($ids: [Int]) {
+  Page(perPage: 50) {
+    media(id_in: $ids, type: MANGA) {
+      ${MEDIA_FIELDS}
+    }
+  }
+}
+`;
+
+// AniList caps `perPage` at 50.
+const ANILIST_MAX_IDS_PER_REQUEST = 50;
+
 /**
- * Batched fetch-by-ID. Same alias pattern as fetchBatchFromAniList, but
- * resolves already-linked titles straight to their canonical record instead
- * of doing a search. Used by bulk-refresh flows to refetch manga whose
- * `anilist_id` is already set.
- *
- * Returns results in the same order as `ids`; a null slot means the ID
- * resolved to no media (deleted / inaccessible).
+ * Fetch up to ANILIST_MAX_IDS_PER_REQUEST linked titles in one request, which
+ * costs a single rate-limit unit. Returns results in the same order as `ids`;
+ * a null slot means AniList no longer has that entry.
  */
 async function fetchBatchByAniListIds(ids, token) {
   if (!ids.length) return [];
-  const varDefs     = ids.map((_, i) => `$id${i}: Int`).join(', ');
-  const aliasBlocks = ids
-    .map((_, i) => `q${i}: Media(id: $id${i}, type: MANGA) { ...MediaFields }`)
-    .join('\n  ');
+  const json = await pacedBatchRequest(1, () => anilistRequest(
+    FETCH_BY_IDS_QUERY, { ids: [...new Set(ids)] }, token, { label: `batchById(n=${ids.length})` }
+  ));
+  if (!json.data?.Page) throw new Error(`AniList: ${json.errors?.[0]?.message || 'no data in response'}`);
 
-  const query = `
-    query (${varDefs}) {
-      ${aliasBlocks}
-    }
-    fragment MediaFields on Media {
-      ${MEDIA_FIELDS}
-    }
-  `;
-  const variables = Object.fromEntries(ids.map((id, i) => [`id${i}`, id]));
-
-  const json = await anilistRequest(query, variables, token, { label: `batchById(n=${ids.length})` });
-  if (!json.data) return ids.map(() => null);
-
-  return ids.map((_, i) => {
-    const media = json.data[`q${i}`];
-    if (!media) return null;
+  const byId = new Map();
+  for (const media of json.data.Page.media) {
     const record = normalizeMedia(media);
-    if (record?.anilist_id) setCached('anilist', record.anilist_id, record);
-    return record;
-  });
+    setCached('anilist', record.anilist_id, record);
+    byId.set(record.anilist_id, record);
+  }
+  return ids.map(id => byId.get(id) || null);
 }
 
 const MEDIA_LIST_ENTRY_QUERY = `
@@ -516,4 +494,4 @@ async function saveMediaListEntry(token, mediaId, status, { chapters = null, vol
   return json.data.SaveMediaListEntry;
 }
 
-module.exports = { fetchFromAniList, fetchBatchFromAniList, searchAniList, fetchByAniListId, fetchBatchByAniListIds, cleanSearchTitle, recommendedDelayMs, getViewer, saveMediaListEntry, getMediaListEntry };
+module.exports = { fetchFromAniList, fetchBatchFromAniList, searchAniList, fetchByAniListId, fetchBatchByAniListIds, ANILIST_MAX_IDS_PER_REQUEST, recommendedDelayMs, getViewer, saveMediaListEntry, getMediaListEntry };

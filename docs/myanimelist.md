@@ -73,11 +73,7 @@ Names are formatted as `last_name first_name` (MAL convention), with empty parts
 
 ## Title Cleaning
 
-Before auto-fetching, the manga's stored title is cleaned the same way as the AniList integration:
-
-- Content inside `{}`, `[]`, and `()` is removed
-- Hyphens and underscores are replaced with spaces
-- Extra whitespace is collapsed and trimmed
+See [api.md § Bulk Metadata Pull](./api.md#bulk-metadata-pull): cleaning, shortening and match verification are shared by all providers via [server/src/metadata/titleMatch.js](../server/src/metadata/titleMatch.js). MAL queries are capped at 64 characters.
 
 ## Cover Storage
 
@@ -103,7 +99,7 @@ MAL does not publish explicit rate limits and offers no batch / aliased endpoint
 
 The two batch parameters are shared by `fetchBatchByMALIds` and `fetchBatchFromMAL` — a global "next start at" timestamp is used so spinning up a fourth worker still stalls until the third worker's start window has elapsed. Steady-state throughput lands around **~3 req/sec** (concurrency ÷ stagger), a ~3× speedup over the previous strict 1 req/sec sequential mode while staying well under the levels community wrappers report as 429-prone.
 
-The bulk metadata route slices `toRefresh` and `toSearch` into chunks of `MAL_CHUNK_SIZE = 30` manga; after each chunk completes the `last_metadata_fetch_attempt_at` column is stamped, so a long-running bulk pull's progress is durable even if the server restarts.
+The bulk metadata route hands titles over in chunks of 30 and writes to the DB after each chunk, so a long-running bulk pull's progress is durable even if the server restarts.
 
 ### 429 handling — shared cooldown
 
@@ -117,7 +113,7 @@ This avoids the failure mode where three concurrent workers all keep hammering M
 
 ### Per-item failure semantics
 
-`fetchBatchByMALIds` and `fetchBatchFromMAL` resolve a per-item lookup failure to `null` rather than throwing — one bad MAL ID or a flaky single response never poisons the rest of the chunk. The bulk route also wraps each per-item DB write in its own `try` so an individual `applyMetadataToManga` failure increments the error counter and continues.
+`fetchBatchByMALIds` and `fetchBatchFromMAL` resolve a failed lookup to its `Error` rather than throwing — one bad MAL ID never poisons the rest of the chunk, and the bulk route can count it as an error instead of "no match" (`null`).
 
 ## Adult Content (NSFW)
 
@@ -143,7 +139,7 @@ Two independent priority orders apply.
 4. **Doujinshi.info** (`doujinshi_cover`)
 5. **Original scan** (`original_cover`)
 
-Bulk metadata pulls run over every title in the library and apply with priority-aware writes — text fields are overwritten only when the new source's priority is ≥ current. Per-manga apply endpoints never refuse, but follow the same priority rule.
+Bulk metadata pulls apply newly found matches with priority-aware writes — text fields are overwritten only when the new source's priority is ≥ current. Links a manga already has only get their ratings updated. Per-manga apply endpoints never refuse, but follow the same priority rule.
 
 A manual user pick (`POST /api/manga/:id/set-thumbnail`) sets `cover_user_set = 1` and is sticky against both subsequent metadata fetches and library scans. Only `POST /api/admin/reset-thumbnails` clears the flag and re-aligns the cover. See [scanner.md § Cover Priority](./scanner.md#cover-priority).
 

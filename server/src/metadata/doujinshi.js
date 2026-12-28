@@ -1,5 +1,6 @@
 const fetch = require('node-fetch');
 const { setCached } = require('./cache');
+const { findMatch } = require('./titleMatch');
 
 const DOUJINSHI_BASE = 'https://api.doujinshi.info/v1';
 
@@ -156,13 +157,13 @@ async function refreshDoujinshiToken(accessToken, refreshToken) {
 // ── Search & fetch ────────────────────────────────────────────────────────────
 
 /**
- * Search doujinshi by title query. Returns an array of normalized book objects.
+ * Search doujinshi by title query. Returns the raw book objects.
  *
  * The doujinshi.info backend returns 502 for queries containing spaces.
  * Spaces are replaced with underscores before sending, which the API handles
  * correctly (e.g. "Glasses In Summer Life" → "Glasses_In_Summer_Life").
  */
-async function searchDoujinshi(query, token, page = 1) {
+async function searchBooks(query, token, page = 1) {
   const normalized = query.replace(/ /g, '_');
   const params = new URLSearchParams({ q: normalized, page, limit: 10 });
   const resp   = await fetch(`${DOUJINSHI_BASE}/search?${params}`, {
@@ -170,26 +171,25 @@ async function searchDoujinshi(query, token, page = 1) {
   });
   const json = await readJson(resp);
   if (!resp.ok) throw new Error(`Doujinshi.info search failed: HTTP ${resp.status}`);
-  if (!Array.isArray(json.data)) return [];
-  return json.data.map(normalizeBook);
+  return Array.isArray(json.data) ? json.data : [];
+}
+
+/** Manual search: returns normalized results for user selection. */
+async function searchDoujinshi(query, token, page = 1) {
+  return (await searchBooks(query, token, page)).map(normalizeBook);
 }
 
 /**
- * Auto-fetch best match for a title. Returns a normalized result or null.
- * Fetches full book details for the top result so tags/author are included.
- *
- * Pre-cleans the title with the shared cleaner so folder-name cruft
- * (release-group brackets, volume markers, year ranges, etc.) doesn't
- * sabotage the search.
+ * Auto-fetch best match for a title / folder name. Returns a normalized result
+ * or null. Fetches full book details for the match so tags/author are included.
  */
 async function fetchFromDoujinshi(title, token) {
-  const { cleanSearchTitle } = require('./anilist');
-  const cleaned = cleanSearchTitle(title) || title;
-  const results = await searchDoujinshi(cleaned, token);
-  if (!results.length) return null;
-  const slug = results[0].doujinshi_id;
-  if (!slug) return results[0];
-  return fetchByDoujinshiSlug(slug, token);
+  const match = await findMatch(title, async (q) => (await searchBooks(q, token)).map(book => ({
+    book,
+    titles: [book.name?.english, book.name?.romaji, book.name?.japanese],
+  })));
+  if (!match) return null;
+  return match.book.slug ? fetchByDoujinshiSlug(match.book.slug, token) : normalizeBook(match.book);
 }
 
 /**

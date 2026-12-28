@@ -795,7 +795,7 @@ Per-field summary:
 | sourced fields (desc / status / year / genres / score / author) | `NULL` | rewritten from the fallback source, or `NULL` if no fallback succeeds | unchanged |
 | `last_metadata_fetch_attempt_at` | `NULL` | `NULL`, then re-stamped if the fallback fetch hits the network | unchanged |
 
-**Reset Metadata does not change the active cover directly.** The fallback path (when one applies) calls `reinforceActiveCover` after writing fields, so a successful fallback realigns the active cover to the new displayed source. When no fallback applies (link-only break, or full reset with no remaining linkages), the cover is left untouched and the priority resolver picks up the change on the next scan or `POST /api/admin/reset-thumbnails`.
+**The active cover follows immediately.** After any of the three forms, `reinforceActiveCover` re-resolves the visible cover from the remaining sources (down to the original scan), unless the user picked the cover by hand.
 
 Returns the updated manga row reflecting the post-fallback state. Use the full-reset form when the wrong title was auto-matched; use the per-source form to detach a single source while keeping the rest of the manga's metadata in place.
 
@@ -819,40 +819,35 @@ The same `applyFallbackMetadata` helper drives the [end-of-scan metadata-priorit
 { "source": "anilist" }
 ```
 
-`source` can be `"anilist"` (default), `"myanimelist"`, `"mangaupdates"`, or `"doujinshi"`. The endpoint responds immediately; the actual fetch loop runs in the background.
+`source` can be `"anilist"` (default), `"myanimelist"`, `"mangaupdates"`, or `"doujinshi"`. The endpoint responds immediately; the pull runs as a background task (`bulk-metadata`, visible in `GET /api/admin/tasks/list` with progress and final counters). Only one pull runs per library at a time.
 
-**The bulk pull always runs over every title in the library — it never refuses.** Each manga is sorted into one of two phases up-front:
+Each pull does two things. A manga linked elsewhere but not to `source` goes through both.
 
-| Phase | Selected when | What happens |
+| Step | Applies to | What happens |
 | --- | --- | --- |
-| **Refresh by ID** | The manga has the source's linkage ID set (`anilist_id` / `mal_id` / `mangaupdates_id` / `doujinshi_id`) | The endpoint fetches the canonical record by ID — no search, no ambiguity. The result is then applied with the priority-aware writer described under [Linkage and display priority](#linkage-and-display-priority): linkages from other sources are preserved unconditionally, displayed fields are overwritten only when this source's priority is ≥ current. |
-| **Search by title** | No linkage ID for the chosen source | The folder-derived title runs through the shared `cleanSearchTitle` helper before the search, stripping release-group brackets, volume / chapter markers, year ranges, and quality tags (e.g. `"Fruits Basket Another (2018-2022) (Digital) (1r0n)"` → `"Fruits Basket Another"`). Results are then applied with the same priority-aware writer. |
+| **Refresh ratings** | Manga linked to *any* provider (`anilist_id` / `mal_id` / `mangaupdates_id` / `doujinshi_id`) | The current rating is fetched by ID from **every** rated provider the manga is linked to, whichever `source` was chosen, and the average `score` is recomputed. Nothing else changes. A provider that has no rating (including MangaUpdates' `0` for "no votes") clears its column and is left out of the average. MyAnimeList ratings are skipped when no Client ID is configured; Doujinshi.info has no ratings. |
+| **Search and link** | Manga with no link to `source` | Searched on `source` by **folder name** (not the editable title). A match is linked **alongside** any existing links, and its rating joins the average. Metadata and cover follow the priority-aware writer described under [Linkage and display priority](#linkage-and-display-priority): they are displayed only when `source` ranks at or above the current display source. |
 
-**Title cleaning rules** (applied to both new searches and the single-manga `refresh-metadata`-family endpoints):
+Manga that `source` has no match for are searched again on the next pull.
 
-- Bracketed groups: `{...}`, `[...]`, `(...)` — repeatedly, so nested brackets collapse.
-- Volume markers: `Vol.01`, `Volume 3`, `v01`, `v01-05`, `v.1`.
-- Chapter markers: `Ch.01`, `Chapter 03`, `c05`, `c.05`.
-- 4-digit year ranges: `1997-2003`, `2018–2022`.
-- Release-quality / status words: `Digital`, `HD`, `HQ`, `LQ`, `Raw`, `Complete`, `Ongoing`, `Omnibus`, `Uncensored`, `WebRip`, `Fix`, etc.
-- Hyphens / underscores collapse to spaces; whitespace is normalised.
+**Folder name → search** lives in [server/src/metadata/titleMatch.js](../server/src/metadata/titleMatch.js) and is shared by all four providers and by the single-manga `refresh-metadata` family.
 
-The shared cleaner lives in [server/src/metadata/anilist.js](../server/src/metadata/anilist.js) → `cleanSearchTitle` and is consumed by AniList, MyAnimeList, and Doujinshi.info via re-export.
+1. *Clean* (`cleanSearchTitle`): drops bracketed groups, volume / chapter markers, year ranges, and release tags such as `Digital`, `Complete` or `Deluxe Edition` at the **end** of the name (so `Raw Hero` survives). A fully bracketed title such as `[Oshi no Ko] v01` uses the first bracket group.
+2. *Shorten* (`buildSearchQueries`): the full name is tried first, then its first 8 and first 4 words, stopping at the first match. MyAnimeList queries are also capped at 64 characters, cut on a word boundary.
+3. *Verify* (`pickBestMatch`): the closest of the top 10 results is used, comparing against every title the provider lists. A result must be the same title, allowing for spelling, punctuation and articles, or have the folder name as the part before its subtitle (`Frieren` → `Frieren: Beyond Journey's End`). Extra words on either side are tolerated only for titles of five words or more, because in short titles they name a different series (`Gantz 2`). Anything else is left unmatched. Prose novels rank below manga of the same name.
 
-**Cooldown:** the bulk endpoint stamps `last_metadata_fetch_attempt_at` after each title is processed, but it no longer respects the cooldown when deciding what to do — bulk is a manual, user-initiated action and is expected to refetch on demand. (The post-scan automatic metadata fetch still honours the cooldown via the same column.) `POST /api/manga/:id/reset-metadata` continues to clear the timestamp.
+**AniList batching** — ratings are fetched 50 per request via `Page { media(id_in: …) }`, which costs one rate-limit unit. Searches send 10 aliased `Page { media(search: …) }` blocks per request. `Page` is required: a `Media(…)` lookup that finds nothing makes AniList answer 404 and null **every** alias in the request. Each alias costs one rate-limit unit, so batches are spaced by their alias count.
 
-**AniList batching** — both phases use one GraphQL request per `ANILIST_BATCH_SIZE = 10` titles, via aliased `Media(id: …)` (refresh) or `Media(search: …)` (search) blocks. 10 aliases per request keeps query complexity well below AniList's ceiling while halving outbound HTTP count vs. the previous 5-per-batch. MyAnimeList and Doujinshi.info have no alias equivalent and run sequentially with per-source delays (1000 ms / 500 ms).
+**Adaptive AniList pacing** — every successful AniList response is read for `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset`. The batch helpers space requests by `recommendedDelayMs()` × rate-limit units used, so:
 
-**Adaptive AniList pacing** — every successful AniList response is read for `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset`. The bulk loop pulls its inter-request sleep from `recommendedDelayMs()` between calls, so:
-
-- When AniList signals the standard 90 req/min limit, the loop spaces requests at ~717 ms.
-- When AniList temporarily degrades the limit to 30 req/min (a documented condition that has occurred in production), the loop automatically shifts to ~2050 ms spacing — no 429s, no manual intervention.
+- When AniList signals the standard 90 req/min limit, the loop allows ~717 ms per unit.
+- When AniList temporarily degrades the limit to 30 req/min (a documented condition that has occurred in production), the loop automatically shifts to ~2050 ms per unit — no 429s, no manual intervention.
 - When `X-RateLimit-Remaining` drops to ≤ 5 within a window, the loop stretches per-call delay so the remaining budget lands after `X-RateLimit-Reset`.
 - A 429 still triggers the existing `Retry-After`-respecting back-off and pins the next call to the slowest setting (5 000 ms) until headers indicate health restored.
 
 This adaptive pacing also drives the per-manga `POST /api/libraries/:id/export-metadata` route's AniList re-fetch step.
 
-**Adult content** — Single-manga AniList search/refresh/apply queries do **not** pass `isAdult`, so AniList returns both adult and SFW titles together (matching what the library scanner already indexed on disk). The bulk-by-title AniList batch path (`fetchBatchFromAniList`) currently does send `isAdult: false` per alias, so the bulk title-search phase will only match SFW results — pre-linked manga (the refresh-by-ID phase) and per-manga manual searches are unaffected. MyAnimeList's `/manga` endpoint sends `nsfw=true`, opting into the gray and black NSFW grades (default would silently filter them out).
+**Adult content** — AniList queries do **not** pass `isAdult`, so adult and SFW titles are both returned (matching what the library scanner already indexed on disk). MyAnimeList's `/manga` endpoint sends `nsfw=true`, opting into the gray and black NSFW grades (default would silently filter them out).
 
 **Cover promotion** — driven by the same display priority. A source's cover is always downloaded into its dedicated column (`anilist_cover`, `mal_cover`) on a successful fetch, so the Thumbnail Picker can offer it later. The active `cover_image` is only swapped when the incoming source becomes the new display source, which means: AniList replaces MAL/none/doujinshi covers, MAL replaces only doujinshi/none, MAL never overwrites an AniList cover or a local-displayed manga's cover.
 
@@ -870,12 +865,14 @@ This adaptive pacing also drives the per-manga `POST /api/libraries/:id/export-m
 ```
 
 - `total` — every manga in the library
-- `to_refresh` — manga that will be refreshed by their existing linkage ID for the chosen source
-- `to_search` — manga that will be searched by cleaned title
+- `to_refresh` — manga linked to any provider, whose ratings will be updated
+- `to_search` — manga not linked to `source`, which will be searched by folder name (can overlap with `to_refresh`)
 
-**Rate limiting** — AniList request spacing is **adaptive** (see *Adaptive AniList pacing* above). MyAnimeList is fixed at 1 000 ms per request (`MAL_REQUEST_INTERVAL_MS`). Doujinshi.info is fixed at 500 ms; each title requires two upstream calls (search + fetch-by-slug).
+Errors: `400` when `source` is `myanimelist` and no Client ID is configured; `409` when a pull is already running for the library. `POST /api/libraries/:id/reset-metadata` also answers `409` while one is running.
 
-**Server logs** — progress is logged per-title as `(X/Y) Refreshed / Applied / Linked / No match / Error`, with a final summary line reporting each counter.
+**Rate limiting** — AniList request spacing is **adaptive** (see *Adaptive AniList pacing* above). MyAnimeList and MangaUpdates run at ~3 req/sec. Doujinshi.info pauses 500 ms between titles.
+
+**Server logs** — each match, miss and error is logged per title, with a final summary line reporting each counter. A failed request is counted as an error, not as "no match".
 
 ### Export Metadata
 

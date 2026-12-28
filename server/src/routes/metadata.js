@@ -5,15 +5,16 @@ const fetch = require('node-fetch');
 const sharp = require('sharp');
 const { getDb } = require('../db/database');
 const { asyncWrapper } = require('../middleware/asyncWrapper');
-const { fetchFromAniList, fetchBatchFromAniList, fetchBatchByAniListIds, searchAniList, fetchByAniListId, getMediaListEntry, saveMediaListEntry, recommendedDelayMs: anilistRecommendedDelayMs } = require('../metadata/anilist');
+const { fetchFromAniList, fetchBatchFromAniList, fetchBatchByAniListIds, searchAniList, fetchByAniListId, getMediaListEntry, saveMediaListEntry, ANILIST_MAX_IDS_PER_REQUEST } = require('../metadata/anilist');
 const { searchDoujinshi, fetchFromDoujinshi, fetchByDoujinshiSlug } = require('../metadata/doujinshi');
-const { fetchFromMAL, searchMAL, fetchByMALId, fetchBatchByMALIds, fetchBatchFromMAL, MAL_REQUEST_INTERVAL_MS } = require('../metadata/myanimelist');
+const { fetchFromMAL, searchMAL, fetchByMALId, fetchBatchByMALIds, fetchBatchFromMAL } = require('../metadata/myanimelist');
 const {
   fetchFromMangaUpdates, searchMangaUpdates, fetchByMangaUpdatesId,
   fetchBatchByMangaUpdatesIds, fetchBatchFromMangaUpdates,
-  MU_REQUEST_INTERVAL_MS,
 } = require('../metadata/mangaupdates');
 const { getCached: getCachedMetadata } = require('../metadata/cache');
+const taskRegistry = require('../admin/taskRegistry');
+const genresCache = require('../genresCache');
 const { getUserAniList } = require('./settings');
 const { requireAdmin } = require('../middleware/auth');
 const { thumbnailPath, ensureShardDir } = require('../scanner/thumbnailPaths');
@@ -728,363 +729,235 @@ router.post('/manga/:id/refresh-mangaupdates-metadata', asyncWrapper(async (req,
   });
 }));
 
-// Skip re-fetching titles that were attempted within this window unless `force: true`.
-const BULK_RETRY_COOLDOWN_SECONDS = 7 * 24 * 60 * 60;  // 7 days
-// AniList's GraphQL endpoint accepts aliased queries; each alias counts as
-// a separate Media lookup against the per-minute request budget but only
-// one HTTP request and one rate-limit slot. 10 aliases per request keeps
-// us well below the documented complexity ceiling while halving the
-// outbound HTTP count vs. the previous 5-per-batch.
-const ANILIST_BATCH_SIZE = 10;
+// How many titles go to the provider clients at a time during a bulk pull. The
+// DB is written after each chunk, so progress survives a restart. Pacing and
+// concurrency live in the clients; ten aliases is a third of AniList's budget
+// when it is degraded to 30 req/min.
+const SEARCH_CHUNK_SIZE = { anilist: 10, myanimelist: 30, mangaupdates: 30, doujinshi: 10 };
+const RATING_CHUNK_SIZE = { anilist: ANILIST_MAX_IDS_PER_REQUEST, myanimelist: 30, mangaupdates: 30 };
 
-// MAL is REST and has no aliased / batch endpoint, so the bulk loop hands a
-// chunk of titles to `fetchBatchFromMAL` / `fetchBatchByMALIds` which run a
-// small concurrency pool internally (see myanimelist.js). The chunk size is a
-// scheduling unit — DB writes flush after each chunk so progress is durable
-// even on a long-running bulk pull. 30 keeps each chunk to ~10 s of work at
-// the ~3 req/sec sustained throughput.
-const MAL_CHUNK_SIZE = 30;
+// Doujinshi.info publishes no ratings, so it has no entry here.
+const RATING_COLUMNS = {
+  anilist:      { idField: 'anilist_id',      scoreField: 'anilist_score' },
+  myanimelist:  { idField: 'mal_id',          scoreField: 'mal_score' },
+  mangaupdates: { idField: 'mangaupdates_id', scoreField: 'mangaupdates_score' },
+};
 
-// MangaUpdates is also REST without a batch endpoint; same pattern as MAL.
-// The internal concurrency pool inside `mangaupdates.js` paces ~3 req/sec
-// total. 30-per-chunk keeps the per-chunk wall clock comparable to MAL.
-const MU_CHUNK_SIZE = 30;
+const DOUJINSHI_REQUEST_INTERVAL_MS = 500;
 
-const markAttemptedStmt = (db) =>
-  db.prepare('UPDATE manga SET last_metadata_fetch_attempt_at = ? WHERE id = ?');
+const LINK_FIELDS = {
+  anilist:      'anilist_id',
+  myanimelist:  'mal_id',
+  mangaupdates: 'mangaupdates_id',
+  doujinshi:    'doujinshi_id',
+};
 
-function markAttempted(db, mangaIds, nowSeconds) {
-  const stmt = markAttemptedStmt(db);
-  const tx = db.transaction((ids) => {
-    for (const id of ids) stmt.run(nowSeconds, id);
-  });
-  tx(mangaIds);
+function hasRatedLink(manga) {
+  return Object.values(RATING_COLUMNS).some(({ idField }) => manga[idField]);
 }
 
-// POST /api/libraries/:id/bulk-metadata — refresh / fetch metadata for every
-// manga in a library. Always runs over every title; never refuses.
+function chunked(items, size) {
+  const out = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+// Both helpers resolve to one slot per input: a record, null ("no match" /
+// "entry no longer exists"), or an Error when that lookup failed.
+function searchTitles(db, source, titles) {
+  if (source === 'anilist')      return fetchBatchFromAniList(titles, getToken(db));
+  if (source === 'myanimelist')  return fetchBatchFromMAL(titles, getMalClientId(db));
+  if (source === 'mangaupdates') return fetchBatchFromMangaUpdates(titles);
+  return searchDoujinshiTitles(titles, getDoujinshiToken(db));
+}
+
+async function searchDoujinshiTitles(titles, token) {
+  const results = [];
+  for (const title of titles) {
+    results.push(await fetchFromDoujinshi(title, token).catch(err => err));
+    await new Promise(resolve => setTimeout(resolve, DOUJINSHI_REQUEST_INTERVAL_MS));
+  }
+  return results;
+}
+
+function fetchLinkedRecords(db, source, ids) {
+  if (source === 'anilist')     return fetchBatchByAniListIds(ids, getToken(db));
+  if (source === 'myanimelist') return fetchBatchByMALIds(ids, getMalClientId(db));
+  return fetchBatchByMangaUpdatesIds(ids);
+}
+
+/** Run a chunk lookup, turning a whole-request failure into one Error per slot. */
+async function lookupChunk(chunk, lookup) {
+  try {
+    return await lookup();
+  } catch (err) {
+    return chunk.map(() => err);
+  }
+}
+
+/**
+ * Write a freshly fetched provider rating (null when it has none) and recompute
+ * the average. Nothing else on the row changes. Matching on the link as well as
+ * the row id drops the rating if the link was broken or changed while the
+ * request was in flight. Returns true when the stored value changed.
+ */
+function updateRating(db, mangaId, { idField, scoreField }, linkId, score) {
+  const { changes } = db.prepare(
+    `UPDATE manga SET ${scoreField} = ? WHERE id = ? AND ${idField} = ? AND ${scoreField} IS NOT ?`
+  ).run(score, mangaId, linkId, score);
+  if (changes > 0) recomputeAggregateScore(db, mangaId);
+  return changes > 0;
+}
+
+async function runBulkMetadataPull(db, library, source, matched, toSearch, report) {
+  const tag = `[BulkMetadata][${source}]`;
+  const counters = {
+    ratings_checked: 0, // provider ratings fetched for matched manga
+    ratings_updated: 0, // ...of which the value changed
+    applied:         0, // newly linked; now displaying this source
+    linked:          0, // newly linked; a higher-priority source still displayed
+    no_match:        0,
+    errors:          0,
+  };
+
+  // ── Matched manga: refresh the rating from every provider they link to ────
+  const ratingJobs = [];
+  for (const [ratingSource, columns] of Object.entries(RATING_COLUMNS)) {
+    const linked = matched.filter(m => m[columns.idField]);
+    if (linked.length === 0) continue;
+    if (ratingSource === 'myanimelist' && !getMalClientId(db)) {
+      console.warn(`${tag} Skipping ${linked.length} MyAnimeList rating(s) — no Client ID configured.`);
+      continue;
+    }
+    ratingJobs.push({ ratingSource, columns, linked });
+  }
+
+  const total = toSearch.length + ratingJobs.reduce((n, job) => n + job.linked.length, 0);
+  let done = 0;
+  report(done, total);
+
+  for (const { ratingSource, columns, linked } of ratingJobs) {
+    const { idField } = columns;
+    for (const chunk of chunked(linked, RATING_CHUNK_SIZE[ratingSource])) {
+      const records = await lookupChunk(chunk, () =>
+        fetchLinkedRecords(db, ratingSource, chunk.map(m => Number(m[idField]))));
+
+      chunk.forEach((manga, i) => {
+        try {
+          const record = records[i];
+          if (record instanceof Error) throw record;
+          if (!record) throw new Error(`entry ${manga[idField]} no longer exists`);
+          counters.ratings_checked++;
+          if (updateRating(db, manga.id, columns, manga[idField], record.score)) counters.ratings_updated++;
+        } catch (err) {
+          counters.errors++;
+          console.warn(`${tag} ${ratingSource} rating failed for "${manga.title}": ${err.message}`);
+        }
+      });
+      done += chunk.length;
+      report(done, total);
+    }
+  }
+
+  // ── Not on the chosen provider yet: search it by folder name and link ─────
+  const markAttempted = db.prepare(
+    'UPDATE manga SET last_metadata_fetch_attempt_at = unixepoch() WHERE id = ?'
+  );
+  for (const chunk of chunked(toSearch, SEARCH_CHUNK_SIZE[source])) {
+    const records = await lookupChunk(chunk, () =>
+      searchTitles(db, source, chunk.map(m => m.folder_name)));
+
+    for (let i = 0; i < chunk.length; i++) {
+      const { id, folder_name: folderName } = chunk[i];
+      try {
+        const record = records[i];
+        if (record instanceof Error) throw record;
+        markAttempted.run(id);
+        if (!record) {
+          counters.no_match++;
+          console.log(`${tag} No match: "${folderName}"`);
+          continue;
+        }
+        // The pull can run for minutes, so re-read the row: it may have been
+        // deleted, or linked by hand, since the run started.
+        const manga = db.prepare('SELECT * FROM manga WHERE id = ?').get(id);
+        if (!manga || manga[LINK_FIELDS[source]]) continue;
+
+        const { becameDisplay } = await applyMetadataToManga(db, manga, record, source);
+        counters[becameDisplay ? 'applied' : 'linked']++;
+        console.log(
+          `${tag} Matched: "${folderName}" → "${record.title}"` +
+          (becameDisplay ? '' : ` [display preserved as ${manga.metadata_source}]`)
+        );
+      } catch (err) {
+        counters.errors++;
+        console.warn(`${tag} Failed for "${folderName}": ${err.message}`);
+      }
+    }
+    done += chunk.length;
+    report(done, total);
+  }
+
+  // Newly applied metadata brings new genres, and ratings pick the genre covers.
+  genresCache.invalidate();
+
+  console.log(
+    `${tag} Finished for "${library.name}": ` +
+    `${counters.ratings_checked} rating(s) checked (${counters.ratings_updated} changed), ` +
+    `${counters.applied} linked and displayed, ${counters.linked} linked (display preserved), ` +
+    `${counters.no_match} no match, ${counters.errors} error(s).`
+  );
+  return counters;
+}
+
+// POST /api/libraries/:id/bulk-metadata — match and rate every manga in a
+// library. Body: { source: 'anilist' | 'myanimelist' | 'mangaupdates' |
+// 'doujinshi' } (defaults to anilist).
 //
-// Body: { source: 'anilist' | 'myanimelist' | 'mangaupdates' | 'doujinshi' }
-//   (defaults to anilist)
+//   • Manga with no link to `source` are searched there by folder name. A match
+//     is linked alongside any existing links and adds its rating to the
+//     average; it takes over the displayed fields only when `source` has the
+//     higher display priority (see applyMetadataToDb).
+//   • Links a manga already has only get their ratings refreshed, for every
+//     provider and not just `source`.
 //
-// Per-manga behaviour:
-//
-//   • If the manga already has the source's linkage ID
-//     (anilist_id / mal_id / mangaupdates_id / doujinshi_id), the existing
-//     record is **refreshed by ID** — no search, no ambiguity. Fields are
-//     overwritten with the authoritative current data from the source. For
-//     local-source manga (`metadata_source = 'local'`) only the linkage ID
-//     is rewritten; the user's own metadata fields and cover are preserved.
-//
-//   • Otherwise, the title is **searched**. The folder-derived title runs
-//     through the shared `cleanSearchTitle` helper to strip release-group
-//     brackets, volume / chapter markers, year ranges, and quality tags
-//     (e.g. "Fruits Basket Another (2018-2022) (Digital) (1r0n)" →
-//     "Fruits Basket Another"), giving every source's search a much better
-//     chance of matching.
-//
-// `last_metadata_fetch_attempt_at` is still stamped so the *automatic*
-// post-scan metadata fetch can honour a cooldown. The bulk endpoint itself
-// no longer respects the cooldown — the user explicitly asked for a refresh.
+// Responds immediately; the pull runs as a background task, one per library.
 router.post('/libraries/:id/bulk-metadata', requireAdmin, asyncWrapper(async (req, res) => {
   const db = getDb();
   const library = db.prepare('SELECT * FROM libraries WHERE id = ?').get(req.params.id);
   if (!library) return res.status(404).json({ error: 'Library not found' });
 
-  const VALID_SOURCES = new Set(['anilist', 'myanimelist', 'mangaupdates', 'doujinshi']);
-  const source = VALID_SOURCES.has(req.body?.source) ? req.body.source : 'anilist';
+  const source = Object.hasOwn(SEARCH_CHUNK_SIZE, req.body?.source) ? req.body.source : 'anilist';
+  if (source === 'myanimelist' && !getMalClientId(db)) {
+    return res.status(400).json({ error: 'MyAnimeList Client ID is not configured in Settings.' });
+  }
 
   const allManga = db.prepare(
-    `SELECT id, title, metadata_source, anilist_id, mal_id, mangaupdates_id, doujinshi_id,
-            anilist_cover, mal_cover, mangaupdates_cover,
-            anilist_score, mal_score, mangaupdates_score, local_score
-     FROM manga WHERE library_id = ?`
+    `SELECT id, title, folder_name, anilist_id, mal_id, mangaupdates_id, doujinshi_id
+       FROM manga WHERE library_id = ?`
   ).all(library.id);
-  const totalCount = allManga.length;
-  const nowSeconds = Math.floor(Date.now() / 1000);
+  // These overlap: a manga linked elsewhere gets its ratings refreshed and is
+  // also searched on `source`.
+  const matched  = allManga.filter(hasRatedLink);
+  const toSearch = allManga.filter(m => !m[LINK_FIELDS[source]]);
 
-  // Split into refresh (existing linkage for this source) vs search (no link).
-  function linkIdFor(m) {
-    if (source === 'anilist')      return m.anilist_id;
-    if (source === 'myanimelist')  return m.mal_id;
-    if (source === 'mangaupdates') return m.mangaupdates_id;
-    if (source === 'doujinshi')    return m.doujinshi_id;
-    return null;
-  }
-  const toRefresh = [];
-  const toSearch  = [];
-  for (const m of allManga) {
-    if (linkIdFor(m)) toRefresh.push(m);
-    else              toSearch.push(m);
-  }
-
-  // Respond immediately — the pull runs in the background.
-  res.json({
-    message:    'Bulk metadata pull started',
-    total:      totalCount,
-    to_refresh: toRefresh.length,
-    to_search:  toSearch.length,
-    source,
-  });
-
-  if (totalCount === 0) {
-    console.log(`[BulkMetadata][${source}] "${library.name}" is empty — nothing to do.`);
-    return;
+  const task = taskRegistry.start('bulk-metadata', library.id, (report) =>
+    runBulkMetadataPull(db, library, source, matched, toSearch, report));
+  if (!task.ok) {
+    return res.status(409).json({ error: 'A bulk metadata pull is already running for this library.' });
   }
 
   console.log(
     `[BulkMetadata][${source}] Starting for "${library.name}": ` +
-    `${toRefresh.length} to refresh by ID, ${toSearch.length} to search by title ` +
-    `(${totalCount} total).`
+    `${matched.length} with ratings to refresh, ${toSearch.length} to search by folder name.`
   );
-
-  const anilistToken   = getToken(db);
-  const doujinshiToken = getDoujinshiToken(db);
-  const malClientId    = getMalClientId(db);
-
-  const counters = {
-    refreshed: 0, // had linkage; record updated from the source
-    applied:   0, // searched; full metadata applied
-    linked:    0, // searched; local-source manga, link-only write
-    noMatch:   0, // searched; no result
-    errors:    0,
-  };
-  const totalToDo = toRefresh.length + toSearch.length;
-  const progressN = () =>
-    counters.refreshed + counters.applied + counters.linked +
-    counters.noMatch  + counters.errors + 1;
-
-  async function applySearchResult(manga, result) {
-    const n = progressN();
-    if (!result) {
-      counters.noMatch++;
-      console.log(`[BulkMetadata][${source}] (${n}/${totalToDo}) No match: "${manga.title}"`);
-      return;
-    }
-    // applyMetadataToManga preserves other linkages, switches displayed
-    // fields only when this source has higher-or-equal priority, and
-    // promotes the cover only when this source becomes the new display.
-    const { becameDisplay } = await applyMetadataToManga(db, manga, result, source);
-    if (becameDisplay) {
-      counters.applied++;
-      console.log(
-        `[BulkMetadata][${source}] (${n}/${totalToDo}) Applied (now displayed): ` +
-        `"${manga.title}" → "${result.title}"`
-      );
-    } else {
-      counters.linked++;
-      console.log(
-        `[BulkMetadata][${source}] (${n}/${totalToDo}) Linked (display preserved as ${manga.metadata_source}): ` +
-        `"${manga.title}" → "${result.title}"`
-      );
-    }
-  }
-
-  async function applyRefreshResult(manga, result) {
-    const n = progressN();
-    if (!result) {
-      // ID lookup miss is rare (deleted entry on the upstream); treat as a
-      // soft error so the user notices stale linkages.
-      counters.errors++;
-      console.warn(
-        `[BulkMetadata][${source}] (${n}/${totalToDo}) Refresh failed — ` +
-        `linkage exists but lookup returned nothing: "${manga.title}"`
-      );
-      return;
-    }
-    const { becameDisplay } = await applyMetadataToManga(db, manga, result, source);
-    counters.refreshed++;
-    console.log(
-      `[BulkMetadata][${source}] (${n}/${totalToDo}) Refreshed: ` +
-      `"${manga.title}" → "${result.title}"` +
-      (becameDisplay ? '' : ` [display preserved as ${manga.metadata_source}]`)
-    );
-  }
-
-  // Per-source delay between outbound HTTP requests. AniList exposes
-  // `X-RateLimit-Limit`; the helper recomputes a target spacing on every
-  // response so a degraded service (recently 30 req/min instead of 90)
-  // doesn't trigger an avoidable 429. MAL and MangaUpdates have no
-  // published limits — community usage and MU's own acceptable use policy
-  // settle on ~1 req/sec for sequential paths. Doujinshi.info stays at
-  // the previous 500 ms.
-  function delayMsFor(src) {
-    if (src === 'anilist')      return anilistRecommendedDelayMs();
-    if (src === 'myanimelist')  return MAL_REQUEST_INTERVAL_MS;
-    if (src === 'mangaupdates') return MU_REQUEST_INTERVAL_MS;
-    return 500; // doujinshi
-  }
-  const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-
-  // ── Refresh phase: fetch every linked title by its ID ────────────────────
-  if (source === 'anilist' && toRefresh.length > 0) {
-    // Batched alias query — one HTTP request per ANILIST_BATCH_SIZE titles.
-    for (let i = 0; i < toRefresh.length; i += ANILIST_BATCH_SIZE) {
-      const batch = toRefresh.slice(i, i + ANILIST_BATCH_SIZE);
-      try {
-        const results = await fetchBatchByAniListIds(
-          batch.map(m => Number(m.anilist_id)), anilistToken
-        );
-        for (let j = 0; j < batch.length; j++) {
-          await applyRefreshResult(batch[j], results[j]);
-        }
-      } catch (err) {
-        for (const m of batch) {
-          counters.errors++;
-          const n = progressN();
-          console.warn(
-            `[BulkMetadata][anilist] (${n}/${totalToDo}) Refresh batch error for "${m.title}": ${err.message}`
-          );
-        }
-      }
-      markAttempted(db, batch.map(m => m.id), nowSeconds);
-      await sleep(delayMsFor('anilist'));
-    }
-  } else if (source === 'myanimelist' && toRefresh.length > 0) {
-    // MAL has no batch endpoint; `fetchBatchByMALIds` runs a concurrency
-    // pool internally and paces itself via the shared 429 cooldown. Per-item
-    // lookup failures resolve to null in `results` (handled inside
-    // applyRefreshResult). Per-item DB errors are caught here so one bad row
-    // doesn't abort the rest of the chunk.
-    for (let i = 0; i < toRefresh.length; i += MAL_CHUNK_SIZE) {
-      const chunk = toRefresh.slice(i, i + MAL_CHUNK_SIZE);
-      const results = await fetchBatchByMALIds(
-        chunk.map(m => m.mal_id), malClientId
-      );
-      for (let j = 0; j < chunk.length; j++) {
-        try {
-          await applyRefreshResult(chunk[j], results[j]);
-        } catch (err) {
-          counters.errors++;
-          const n = progressN();
-          console.warn(
-            `[BulkMetadata][myanimelist] (${n}/${totalToDo}) Apply error for "${chunk[j].title}": ${err.message}`
-          );
-        }
-      }
-      markAttempted(db, chunk.map(m => m.id), nowSeconds);
-    }
-  } else if (source === 'mangaupdates' && toRefresh.length > 0) {
-    // Same shape as the MAL branch — MangaUpdates also has no batch endpoint
-    // and `fetchBatchByMangaUpdatesIds` runs a bounded concurrency pool with
-    // a shared 429/503 cooldown.
-    for (let i = 0; i < toRefresh.length; i += MU_CHUNK_SIZE) {
-      const chunk = toRefresh.slice(i, i + MU_CHUNK_SIZE);
-      const results = await fetchBatchByMangaUpdatesIds(
-        chunk.map(m => m.mangaupdates_id)
-      );
-      for (let j = 0; j < chunk.length; j++) {
-        try {
-          await applyRefreshResult(chunk[j], results[j]);
-        } catch (err) {
-          counters.errors++;
-          const n = progressN();
-          console.warn(
-            `[BulkMetadata][mangaupdates] (${n}/${totalToDo}) Apply error for "${chunk[j].title}": ${err.message}`
-          );
-        }
-      }
-      markAttempted(db, chunk.map(m => m.id), nowSeconds);
-    }
-  } else if (toRefresh.length > 0) {
-    // Doujinshi.info — sequential by design (server is the bottleneck).
-    for (const m of toRefresh) {
-      try {
-        const result = await fetchByDoujinshiSlug(m.doujinshi_id, doujinshiToken);
-        await applyRefreshResult(m, result);
-      } catch (err) {
-        counters.errors++;
-        const n = progressN();
-        console.warn(
-          `[BulkMetadata][${source}] (${n}/${totalToDo}) Refresh error for "${m.title}": ${err.message}`
-        );
-      }
-      markAttempted(db, [m.id], nowSeconds);
-      await sleep(delayMsFor(source));
-    }
-  }
-
-  // ── Search phase: clean the title and look up unlinked manga ─────────────
-  if (source === 'anilist' && toSearch.length > 0) {
-    for (let i = 0; i < toSearch.length; i += ANILIST_BATCH_SIZE) {
-      const batch = toSearch.slice(i, i + ANILIST_BATCH_SIZE);
-      try {
-        // Title cleaning happens inside fetchBatchFromAniList already.
-        const results = await fetchBatchFromAniList(batch.map(m => m.title), anilistToken);
-        for (let j = 0; j < batch.length; j++) {
-          await applySearchResult(batch[j], results[j]);
-        }
-      } catch (err) {
-        for (const m of batch) {
-          counters.errors++;
-          const n = progressN();
-          console.warn(
-            `[BulkMetadata][anilist] (${n}/${totalToDo}) Search batch error for "${m.title}": ${err.message}`
-          );
-        }
-      }
-      markAttempted(db, batch.map(m => m.id), nowSeconds);
-      await sleep(delayMsFor('anilist'));
-    }
-  } else if (source === 'myanimelist' && toSearch.length > 0) {
-    for (let i = 0; i < toSearch.length; i += MAL_CHUNK_SIZE) {
-      const chunk = toSearch.slice(i, i + MAL_CHUNK_SIZE);
-      const results = await fetchBatchFromMAL(
-        chunk.map(m => m.title), malClientId
-      );
-      for (let j = 0; j < chunk.length; j++) {
-        try {
-          await applySearchResult(chunk[j], results[j]);
-        } catch (err) {
-          counters.errors++;
-          const n = progressN();
-          console.warn(
-            `[BulkMetadata][myanimelist] (${n}/${totalToDo}) Apply error for "${chunk[j].title}": ${err.message}`
-          );
-        }
-      }
-      markAttempted(db, chunk.map(m => m.id), nowSeconds);
-    }
-  } else if (source === 'mangaupdates' && toSearch.length > 0) {
-    for (let i = 0; i < toSearch.length; i += MU_CHUNK_SIZE) {
-      const chunk = toSearch.slice(i, i + MU_CHUNK_SIZE);
-      const results = await fetchBatchFromMangaUpdates(chunk.map(m => m.title));
-      for (let j = 0; j < chunk.length; j++) {
-        try {
-          await applySearchResult(chunk[j], results[j]);
-        } catch (err) {
-          counters.errors++;
-          const n = progressN();
-          console.warn(
-            `[BulkMetadata][mangaupdates] (${n}/${totalToDo}) Apply error for "${chunk[j].title}": ${err.message}`
-          );
-        }
-      }
-      markAttempted(db, chunk.map(m => m.id), nowSeconds);
-    }
-  } else if (toSearch.length > 0) {
-    for (const m of toSearch) {
-      try {
-        const result = await fetchFromDoujinshi(m.title, doujinshiToken);
-        await applySearchResult(m, result);
-      } catch (err) {
-        counters.errors++;
-        const n = progressN();
-        console.warn(
-          `[BulkMetadata][${source}] (${n}/${totalToDo}) Search error for "${m.title}": ${err.message}`
-        );
-      }
-      markAttempted(db, [m.id], nowSeconds);
-      await sleep(delayMsFor(source));
-    }
-  }
-
-  console.log(
-    `[BulkMetadata][${source}] Finished for "${library.name}": ` +
-    `${counters.refreshed} refreshed, ${counters.applied} applied, ` +
-    `${counters.linked} linked (local preserved), ${counters.noMatch} no match, ` +
-    `${counters.errors} errors.`
-  );
+  res.json({
+    message:    'Bulk metadata pull started',
+    total:      allManga.length,
+    to_refresh: matched.length,
+    to_search:  toSearch.length,
+    source,
+  });
 }));
 
 // Build the metadata.json payload from a manga row + optional fetched third-party record.
@@ -1388,7 +1261,7 @@ router.post('/manga/:id/reset-metadata', asyncWrapper(async (req, res) => {
     anilist:      { idField: 'anilist_id',      coverField: 'anilist_cover',      scoreField: 'anilist_score'      },
     myanimelist:  { idField: 'mal_id',          coverField: 'mal_cover',          scoreField: 'mal_score'          },
     mangaupdates: { idField: 'mangaupdates_id', coverField: 'mangaupdates_cover', scoreField: 'mangaupdates_score' },
-    doujinshi:    { idField: 'doujinshi_id',    coverField: null,                 scoreField: null                 },
+    doujinshi:    { idField: 'doujinshi_id',    coverField: 'doujinshi_cover',    scoreField: null                 },
   };
 
   if (source !== undefined) {
@@ -1405,7 +1278,7 @@ router.post('/manga/:id/reset-metadata', asyncWrapper(async (req, res) => {
       db.prepare(`
         UPDATE manga SET
           ${idField}                     = NULL,
-          ${coverField ? `${coverField} = NULL,` : ''}
+          ${coverField} = NULL,
           ${scoreField ? `${scoreField} = NULL,` : ''}
           metadata_source                = 'none',
           description                    = NULL,
@@ -1437,7 +1310,7 @@ router.post('/manga/:id/reset-metadata', asyncWrapper(async (req, res) => {
       db.prepare(`
         UPDATE manga SET
           ${idField}                     = NULL,
-          ${coverField ? `${coverField} = NULL,` : ''}
+          ${coverField} = NULL,
           ${scoreField ? `${scoreField} = NULL,` : ''}
           updated_at                     = unixepoch()
         WHERE id = ?
@@ -1451,6 +1324,10 @@ router.post('/manga/:id/reset-metadata', asyncWrapper(async (req, res) => {
         mal_id                         = NULL,
         mangaupdates_id                = NULL,
         doujinshi_id                   = NULL,
+        anilist_cover                  = NULL,
+        mal_cover                      = NULL,
+        mangaupdates_cover             = NULL,
+        doujinshi_cover                = NULL,
         metadata_source                = 'none',
         description                    = NULL,
         status                         = NULL,
@@ -1467,6 +1344,10 @@ router.post('/manga/:id/reset-metadata', asyncWrapper(async (req, res) => {
       WHERE id = ?
     `).run(manga.id);
   }
+
+  // The broken source may have supplied the visible cover; fall back to the next
+  // one now rather than at the next scan. A cover the user picked is kept.
+  reinforceActiveCover(db, manga.id);
 
   const updated = db.prepare('SELECT * FROM manga WHERE id = ?').get(manga.id);
   res.json({ data: { ...updated, genres: safeJsonParse(updated.genres, []) } });
@@ -1507,6 +1388,10 @@ router.post('/libraries/:id/reset-metadata', requireAdmin, asyncWrapper(async (r
   const db = getDb();
   const library = db.prepare('SELECT * FROM libraries WHERE id = ?').get(req.params.id);
   if (!library) return res.status(404).json({ error: 'Library not found' });
+  if (taskRegistry.get('bulk-metadata', library.id)?.status === 'running') {
+    // The pull would re-link titles as fast as they are reset.
+    return res.status(409).json({ error: 'A bulk metadata pull is running for this library. Try again when it finishes.' });
+  }
 
   const allManga = db.prepare(
     `SELECT id, path, folder_name, original_cover,

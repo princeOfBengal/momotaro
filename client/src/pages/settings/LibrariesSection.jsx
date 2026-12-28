@@ -187,10 +187,10 @@ export default function LibrariesSection() {
       } else {
         const parts = [];
         if (to_refresh > 0) {
-          parts.push(`refreshing ${plural(to_refresh, 'already-linked title')}`);
+          parts.push(`updating ratings for ${plural(to_refresh, 'matched title')}`);
         }
         if (to_search > 0) {
-          parts.push(`searching for ${plural(to_search, 'unlinked title')}`);
+          parts.push(`searching for ${plural(to_search, 'title')} not yet linked to this source`);
         }
         message =
           parts.length > 0
@@ -363,7 +363,7 @@ export default function LibrariesSection() {
                         className="btn btn-ghost btn-sm"
                         onClick={() => setBulkSourceDropdown(bulkSourceDropdown === lib.id ? null : lib.id)}
                         disabled={bulkPulling === lib.id || scanning === lib.id}
-                        title="Search for metadata for each title in this library"
+                        title="Link titles to the chosen source by folder name and update ratings from every linked source"
                       >
                         {bulkPulling === lib.id ? 'Pulling…' : 'Bulk Metadata Pull ▾'}
                       </button>

@@ -1,0 +1,411 @@
+/**
+ * Bulk Metadata Pull: manga missing a link to the chosen provider are matched
+ * by folder name; existing links only get their ratings refreshed.
+ *
+ * Provider HTTP is faked at the node-fetch level, so the real clients, title
+ * matching and DB writes all run. The AniList fake copies the live API's
+ * behaviour of failing a whole request with 404 when one `Media` lookup misses.
+ *
+ * Run:  node test/bulkMetadata.test.js
+ */
+
+const assert = require('assert');
+const os = require('os');
+const path = require('path');
+const fs = require('fs');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'momotaro-bulk-'));
+process.env.DATA_PATH = tmp;
+process.env.DB_PATH = path.join(tmp, 'app.db');
+process.env.SCAN_ON_STARTUP = 'false';
+
+// ── Fake providers ──────────────────────────────────────────────────────────
+
+const LONG_TITLE = 'I Was Reincarnated as the 7th Prince So I Can Take My Time Perfecting My Magical Ability';
+const ANILIST = [
+  { id: 1, format: 'NOVEL', english: 'The Apothecary Diaries', romaji: 'Kusuriya no Hitorigoto', score: 88 },
+  { id: 2, format: 'MANGA', english: 'The Apothecary Diaries', romaji: 'Kusuriya no Hitorigoto', score: 87 },
+  { id: 3, format: 'MANGA', english: LONG_TITLE, romaji: 'Tensei Shitara Dainana Ouji', score: 75 },
+  { id: 4, format: 'MANGA', english: 'Horimiya', romaji: 'Horimiya', score: 82 },
+  { id: 5, format: 'MANGA', english: 'Naruto', romaji: 'NARUTO', score: 79 },
+];
+const requests = { anilist: [], mal: [], mu: [], cover: [] };
+let malDown = false;
+let muRating = 6.5;
+let muGate = null; // promise the MangaUpdates by-ID reply waits for
+
+const toMedia = m => ({
+  id: m.id, format: m.format, synonyms: [], status: 'FINISHED', genres: ['Drama'],
+  title: { english: m.english, romaji: m.romaji, native: null },
+  description: 'fetched', startDate: { year: 2011 }, averageScore: m.score,
+  coverImage: { large: `https://covers.test/${m.id}` }, staff: { edges: [] },
+});
+// Like the live search: every query word has to appear in the title.
+const searchMedia = q => ANILIST.filter(m => {
+  const words = `${m.english} ${m.romaji}`.toLowerCase().split(/\s+/);
+  return q.toLowerCase().split(/\s+/).every(w => words.includes(w));
+}).map(toMedia);
+
+function anilistReply({ query, variables }) {
+  requests.anilist.push(variables);
+  if (variables.ids) {
+    return [200, { data: { Page: { media: ANILIST.filter(m => variables.ids.includes(m.id)).map(toMedia) } } }];
+  }
+  if (variables.id) {
+    const hit = ANILIST.find(m => m.id === variables.id);
+    return hit
+      ? [200, { data: { Media: toMedia(hit) } }]
+      : [404, { errors: [{ message: 'Not Found.', status: 404 }], data: { Media: null } }];
+  }
+  const usesPage = /Page\(/.test(query);
+  const data = {};
+  for (const [key, q] of Object.entries(variables)) {
+    const media = searchMedia(q);
+    if (!usesPage && media.length === 0) {
+      return [404, { errors: [{ message: 'Not Found.', status: 404 }], data: null }];
+    }
+    data[key.replace('s', 'q')] = usesPage ? { media } : media[0];
+  }
+  return [200, { data }];
+}
+
+function respond(status, body) {
+  return {
+    ok: status < 400, status,
+    headers: { get: h => ({ 'x-ratelimit-limit': '6000', 'content-type': 'application/json' }[h.toLowerCase()] ?? null) },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  };
+}
+
+async function fakeFetch(url, opts = {}) {
+  if (url.startsWith('https://graphql.anilist.co')) {
+    return respond(...anilistReply(JSON.parse(opts.body)));
+  }
+  if (url.startsWith('https://api.myanimelist.net')) {
+    requests.mal.push(url);
+    if (malDown) return respond(500, { error: 'boom' });
+    if (/\/manga\/999\?/.test(url)) return respond(404, { error: 'not_found' });
+    if (/\/manga\/\d+/.test(url)) return respond(200, { id: 70, title: 'MAL title', mean: 9.1 });
+    return respond(200, { data: [] });
+  }
+  if (url.startsWith('https://api.mangaupdates.com')) {
+    requests.mu.push(url);
+    if (url.endsWith('/series/search')) {
+      return respond(200, { results: [{ hit_title: 'MU title', record: { series_id: 80, title: 'MU title', type: 'Manga' } }] });
+    }
+    if (url.endsWith('/series/999')) return respond(404, {});
+    if (muGate) await muGate;
+    return respond(200, { series_id: 80, title: 'MU title', bayesian_rating: muRating });
+  }
+  requests.cover.push(url);
+  return respond(404, {});
+}
+require.cache[require.resolve('node-fetch')] = { exports: fakeFetch, loaded: true, id: 'node-fetch' };
+
+// ── App under test ──────────────────────────────────────────────────────────
+
+const express = require('express');
+const { getDb } = require('../src/db/database');
+const adminSession = require('../src/auth/adminSession');
+const taskRegistry = require('../src/admin/taskRegistry');
+const { thumbnailPath, ensureShardDir } = require('../src/scanner/thumbnailPaths');
+const { cleanSearchTitle, buildSearchQueries, pickBestMatch } = require('../src/metadata/titleMatch');
+
+const db = getDb();
+const setSetting = (k, v) => db.prepare(
+  'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+).run(k, v);
+setSetting('admin_password_hash', 'x');
+const ADMIN = adminSession.createSession();
+
+const app = express();
+app.use(express.json());
+app.use('/api', require('../src/routes/metadata'));
+
+let nextLib = 1;
+function makeLibrary(rows) {
+  const lib = nextLib++;
+  db.prepare('INSERT INTO libraries (id, name, path) VALUES (?, ?, ?)').run(lib, `L${lib}`, `/l${lib}`);
+  return {
+    lib,
+    ids: rows.map(({ folder, ...cols }) => {
+      const row = { library_id: lib, folder_name: folder, path: `/l${lib}/${folder}`, title: folder, ...cols };
+      const keys = Object.keys(row);
+      return db.prepare(
+        `INSERT INTO manga (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`
+      ).run(...Object.values(row)).lastInsertRowid;
+    }),
+  };
+}
+const row = id => db.prepare('SELECT * FROM manga WHERE id = ?').get(id);
+
+let base;
+const post = (lib, source) => fetch(`${base}/api/libraries/${lib}/bulk-metadata`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Admin-Token': ADMIN },
+  body: JSON.stringify({ source }),
+});
+async function pull(lib, source = 'anilist') {
+  for (const k of Object.keys(requests)) requests[k].length = 0;
+  const resp = await post(lib, source);
+  assert.strictEqual(resp.status, 200);
+  const body = await resp.json();
+  let task;
+  do {
+    await new Promise(r => setTimeout(r, 20));
+    task = taskRegistry.get('bulk-metadata', lib);
+  } while (task.status === 'running');
+  assert.strictEqual(task.status, 'done', task.error);
+  return { body, result: task.result };
+}
+
+let count = 0;
+let failed = 0;
+async function test(name, fn) {
+  count++;
+  try { await fn(); console.log(`  ok  ${name}`); }
+  catch (err) { failed++; console.error(`FAIL  ${name}\n      ${err.stack}`); }
+}
+
+(async () => {
+  const server = app.listen(0);
+  await new Promise(r => server.once('listening', r));
+  base = `http://127.0.0.1:${server.address().port}`;
+
+  await test('cleanSearchTitle strips release cruft but keeps the title', () => {
+    assert.strictEqual(cleanSearchTitle('Fruits Basket Another (2018-2022) (Digital) (1r0n)'), 'Fruits Basket Another');
+    assert.strictEqual(cleanSearchTitle('One_Piece_v01_Digital'), 'One Piece');
+    assert.strictEqual(cleanSearchTitle('Raw Hero (2018)'), 'Raw Hero');
+    assert.strictEqual(cleanSearchTitle('Takagi-san - Extra v01-05 (Digital)'), 'Takagi-san Extra');
+    assert.strictEqual(cleanSearchTitle('vinland-saga-v01-05'), 'vinland saga');
+    assert.strictEqual(cleanSearchTitle('One.Piece.v01'), 'One Piece');
+    assert.strictEqual(cleanSearchTitle('Dr. Stone Volumes 01-10'), 'Dr. Stone');
+    assert.strictEqual(cleanSearchTitle('Bleach Chapters 1-50'), 'Bleach');
+    assert.strictEqual(cleanSearchTitle('Naruto 001-700'), 'Naruto');
+    assert.strictEqual(cleanSearchTitle('Berserk Deluxe Edition'), 'Berserk');
+    assert.strictEqual(cleanSearchTitle('[Oshi no Ko] v01 (2020) (Digital)'), 'Oshi no Ko');
+  });
+
+  await test('buildSearchQueries shortens on word boundaries within the limit', () => {
+    const queries = buildSearchQueries(`${LONG_TITLE} by Somebody`, 64);
+    assert.ok(queries.length > 1);
+    for (const q of queries) {
+      assert.ok(q.length <= 64, q);
+      assert.ok(`${LONG_TITLE} by Somebody `.startsWith(`${q} `), q);
+    }
+    assert.deepStrictEqual(buildSearchQueries('Horimiya'), ['Horimiya']);
+  });
+
+  await test('pickBestMatch prefers the closest title and rejects unrelated ones', () => {
+    const c = title => ({ titles: [title] });
+    assert.strictEqual(pickBestMatch('Monster', [c('Monster Musume'), c('MONSTER')]).titles[0], 'MONSTER');
+    assert.strictEqual(pickBestMatch('Naruto The Seventh Hokage', [c('Naruto')]), null);
+    assert.strictEqual(pickBestMatch(
+      'That Time I Got Reincarnated as a Slime The Ways of the Monster Nation',
+      [c('That Time I Got Reincarnated as a Slime')]), null);
+    assert.strictEqual(pickBestMatch('Naruto - The Seventh Hokage', [c('Naruto')]), null);
+    assert.strictEqual(pickBestMatch('Horimiya', [c('Something Else')]), null);
+    assert.strictEqual(pickBestMatch('Gantz 2', [c('Gantz'), c('Gantz 3')]), null);
+    assert.strictEqual(pickBestMatch('Tokyo Ghoul re', [c('Tokyo Ghoul')]), null);
+    assert.strictEqual(pickBestMatch('Yu-Gi-Oh!', [c('Yu-Gi-Oh R')]), null);
+    assert.strictEqual(pickBestMatch('Monster', [c('A Monster That Imitates the Words of the Prey It Eats')]), null);
+  });
+
+  await test('pickBestMatch accepts common variations of a title', () => {
+    const c = title => ({ titles: [title] });
+    const accepts = (folder, title) => assert.strictEqual(pickBestMatch(folder, [c(title)])?.titles[0], title, folder);
+    accepts('Frieren', "Frieren: Beyond Journey’s End");
+    accepts('Berzerk of Gluttony', 'Berserk of Gluttony');
+    accepts('Apothecary Diaries', 'The Apothecary Diaries');
+    accepts('Teasing Master Takagi san', 'Teasing Master Takagi-san');
+    accepts('I Was Reincarnated as the 7th Prince', LONG_TITLE);
+    const [other, exact] = [c('Junji Ito'), c('Junji Ito Collection')];
+    assert.strictEqual(pickBestMatch('Junji Ito Collection', [exact, other]), exact);
+  });
+
+  await test('one unmatchable folder does not stop the others from matching', async () => {
+    const { lib, ids } = makeLibrary([
+      { folder: 'The Apothecary Diaries (Digital) (1r0n)' },
+      { folder: 'zzz not a manga' },
+      { folder: 'Horimiya' },
+    ]);
+    const { body, result } = await pull(lib);
+    assert.strictEqual(body.to_search, 3);
+    assert.deepStrictEqual([result.applied, result.no_match, result.errors], [2, 1, 0]);
+    assert.strictEqual(row(ids[0]).anilist_id, 2, 'manga preferred over the novel of the same name');
+    assert.strictEqual(row(ids[0]).description, 'fetched');
+    assert.strictEqual(row(ids[0]).anilist_score, 8.7);
+    assert.strictEqual(row(ids[1]).metadata_source, 'none');
+    assert.strictEqual(row(ids[2]).anilist_id, 4);
+  });
+
+  await test('over-long folder names are shortened until they match', async () => {
+    const { lib, ids } = makeLibrary([{ folder: `${LONG_TITLE} Some Scanlator Extra Words` }]);
+    await pull(lib);
+    assert.strictEqual(row(ids[0]).anilist_id, 3);
+    assert.ok(requests.anilist.length > 1);
+  });
+
+  await test('searches by folder name, not by an edited title', async () => {
+    const { lib, ids } = makeLibrary([{ folder: 'Horimiya', title: 'My favourite' }]);
+    await pull(lib);
+    assert.strictEqual(row(ids[0]).anilist_id, 4);
+  });
+
+  await test('existing links get ratings only, from every linked provider', async () => {
+    setSetting('mal_client_id', 'cid');
+    const { lib, ids } = makeLibrary([
+      { folder: 'a', title: 'Custom', description: 'mine', metadata_source: 'anilist',
+        anilist_id: 4, anilist_score: 5, mal_id: 70, mangaupdates_id: 80, score: 5 },
+    ]);
+    const { body, result } = await pull(lib);
+    assert.deepStrictEqual([body.to_refresh, body.to_search], [1, 0]);
+    assert.strictEqual(result.ratings_updated, 3);
+
+    const a = row(ids[0]);
+    assert.deepStrictEqual([a.anilist_score, a.mal_score, a.mangaupdates_score, a.score], [8.2, 9.1, 6.5, 7.9]);
+    assert.deepStrictEqual([a.title, a.description, a.metadata_source], ['Custom', 'mine', 'anilist']);
+    assert.strictEqual(requests.cover.length, 0);
+  });
+
+  await test('manga linked elsewhere also get linked to the chosen provider', async () => {
+    const { lib, ids } = makeLibrary([
+      { folder: 'Horimiya', title: 'MAL title', metadata_source: 'myanimelist', mal_id: 70, mal_score: 5 },
+      { folder: 'Naruto', title: 'Mine', metadata_source: 'local', mal_id: 70, local_score: 4 },
+      { folder: 'zzz not a manga', title: 'Kept', metadata_source: 'myanimelist', mal_id: 70 },
+    ]);
+    const { body, result } = await pull(lib);
+    assert.deepStrictEqual([body.to_refresh, body.to_search], [3, 3]);
+    assert.deepStrictEqual([result.applied, result.linked, result.no_match, result.errors], [1, 1, 1, 0]);
+
+    // AniList outranks MAL, so it is displayed; both links and ratings stay.
+    const a = row(ids[0]);
+    assert.deepStrictEqual([a.mal_id, a.anilist_id, a.metadata_source], [70, 4, 'anilist']);
+    assert.deepStrictEqual([a.mal_score, a.anilist_score, a.score], [9.1, 8.2, 8.6]);
+    // Local metadata outranks AniList: linked and rated, display untouched.
+    const b = row(ids[1]);
+    assert.deepStrictEqual([b.mal_id, b.anilist_id, b.metadata_source, b.title], [70, 5, 'local', 'Mine']);
+    assert.deepStrictEqual([b.mal_score, b.anilist_score, b.score], [9.1, 7.9, 7]);
+    // No match on AniList: the MAL link keeps working.
+    const c = row(ids[2]);
+    assert.deepStrictEqual([c.mal_id, c.anilist_id, c.mal_score, c.title], [70, null, 9.1, 'Kept']);
+  });
+
+  await test('a lower-priority provider adds its rating without taking over the display', async () => {
+    const { lib, ids } = makeLibrary([
+      { folder: 'MU title', title: 'Mine', metadata_source: 'anilist', anilist_id: 4 },
+    ]);
+    const { result } = await pull(lib, 'mangaupdates');
+    assert.strictEqual(result.linked, 1);
+    const r = row(ids[0]);
+    assert.deepStrictEqual([r.anilist_id, r.mangaupdates_id, r.metadata_source, r.title], [4, 80, 'anilist', 'Mine']);
+    assert.deepStrictEqual([r.anilist_score, r.mangaupdates_score], [8.2, 6.5]);
+  });
+
+  await test('an unrated MangaUpdates series does not drag the average down', async () => {
+    const { lib, ids } = makeLibrary([
+      { folder: 'x', anilist_id: 4, mangaupdates_id: 80, mangaupdates_score: 0, score: 4 },
+    ]);
+    muRating = 0;
+    await pull(lib);
+    muRating = 6.5;
+    const r = row(ids[0]);
+    assert.deepStrictEqual([r.mangaupdates_score, r.score], [null, 8.2]);
+  });
+
+  await test('a link broken mid-pull does not get its rating back, and reset is refused', async () => {
+    const { lib, ids } = makeLibrary([{ folder: 'x', anilist_id: 4, mangaupdates_id: 80 }]);
+    let release;
+    muGate = new Promise(r => { release = r; });
+    requests.mu.length = 0;
+    const running = pull(lib);
+    while (requests.mu.length === 0) await new Promise(r => setTimeout(r, 10));
+
+    const reset = await fetch(`${base}/api/libraries/${lib}/reset-metadata`, {
+      method: 'POST', headers: { 'X-Admin-Token': ADMIN },
+    });
+    assert.strictEqual(reset.status, 409);
+    db.prepare('UPDATE manga SET mangaupdates_id = NULL WHERE id = ?').run(ids[0]);
+    release();
+    muGate = null;
+    await running;
+    assert.strictEqual(row(ids[0]).mangaupdates_score, null);
+  });
+
+  await test('a deleted AniList entry does not block the other ratings', async () => {
+    const { lib, ids } = makeLibrary([
+      { folder: 'gone', anilist_id: 999, anilist_score: 6, score: 6 },
+      { folder: 'there', anilist_id: 5 },
+    ]);
+    const { result } = await pull(lib);
+    assert.deepStrictEqual([result.errors, result.ratings_updated], [1, 1]);
+    assert.strictEqual(row(ids[0]).anilist_score, 6);
+    assert.strictEqual(row(ids[1]).anilist_score, 7.9);
+  });
+
+  await test('applying an entry the provider no longer has answers 404', async () => {
+    setSetting('mal_client_id', 'cid');
+    const { ids } = makeLibrary([{ folder: 'x' }]);
+    for (const [route, body] of [
+      ['apply-metadata', { anilist_id: 999 }],
+      ['apply-mal-metadata', { mal_id: 999 }],
+      ['apply-mangaupdates-metadata', { mangaupdates_id: 999 }],
+    ]) {
+      const resp = await fetch(`${base}/api/manga/${ids[0]}/${route}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      assert.strictEqual(resp.status, 404, route);
+      assert.match((await resp.json()).error, /^Entry not found/);
+    }
+  });
+
+  await test('breaking a link drops its cover right away, but keeps a hand-picked one', async () => {
+    const { ids } = makeLibrary([
+      { folder: 'dj', metadata_source: 'local', doujinshi_id: 'slug' },
+      { folder: 'mal', metadata_source: 'local', mal_id: 70 },
+      { folder: 'full', metadata_source: 'anilist', anilist_id: 4 },
+      { folder: 'picked', metadata_source: 'local', mal_id: 70, cover_user_set: 1 },
+    ]);
+    const write = (name, text) => { ensureShardDir(name); fs.writeFileSync(thumbnailPath(name), text); };
+    const active = id => fs.readFileSync(thumbnailPath(`${id}.webp`), 'utf8');
+    const breakLink = (id, source) => fetch(`${base}/api/manga/${id}/reset-metadata`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source }),
+    }).then(r => assert.strictEqual(r.status, 200));
+
+    const columns = ['doujinshi_cover', 'mal_cover', 'anilist_cover', 'mal_cover'];
+    ids.forEach((id, i) => {
+      write(`${id}_src.webp`, 'provider');
+      write(`${id}_original.webp`, 'original');
+      write(`${id}.webp`, i === 3 ? 'picked' : 'provider');
+      db.prepare(`UPDATE manga SET ${columns[i]} = ?, original_cover = ?, cover_image = ? WHERE id = ?`)
+        .run(`${id}_src.webp`, `${id}_original.webp`, `${id}.webp`, id);
+    });
+
+    await breakLink(ids[0], 'doujinshi');
+    await breakLink(ids[1], 'myanimelist');
+    await breakLink(ids[2]);
+    await breakLink(ids[3], 'myanimelist');
+    assert.deepStrictEqual(ids.map(active), ['original', 'original', 'original', 'picked']);
+    ids.forEach((id, i) => assert.strictEqual(row(id)[columns[i]], null));
+  });
+
+  await test('provider failures count as errors, not as "no match"', async () => {
+    malDown = true;
+    const { lib } = makeLibrary([{ folder: 'Horimiya' }]);
+    const { result } = await pull(lib, 'myanimelist');
+    malDown = false;
+    assert.deepStrictEqual([result.errors, result.no_match], [1, 0]);
+  });
+
+  await test('refuses MyAnimeList without a Client ID, and overlapping runs', async () => {
+    setSetting('mal_client_id', '');
+    const { lib } = makeLibrary([{ folder: 'Horimiya' }]);
+    assert.strictEqual((await post(lib, 'myanimelist')).status, 400);
+    const [first, second] = await Promise.all([post(lib, 'anilist'), post(lib, 'anilist')]);
+    assert.deepStrictEqual([first.status, second.status].sort(), [200, 409]);
+  });
+
+  console.log(`\n${count - failed} / ${count} passing`);
+  process.exit(failed ? 1 : 0);
+})().catch(err => { console.error('TEST RUNNER CRASHED:', err); process.exit(2); });

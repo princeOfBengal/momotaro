@@ -1,5 +1,6 @@
 const fetch = require('node-fetch');
 const { setCached } = require('./cache');
+const { findMatch } = require('./titleMatch');
 
 const MAL_API_BASE = 'https://api.myanimelist.net/v2';
 
@@ -7,6 +8,7 @@ const MAL_API_BASE = 'https://api.myanimelist.net/v2';
 const MANGA_FIELDS = [
   'id',
   'title',
+  'media_type',
   'main_picture',
   'alternative_titles',
   'start_date',
@@ -61,7 +63,10 @@ async function malRequest(path, clientId) {
 
   if (!resp.ok) {
     const text = await resp.text().catch(() => '');
-    throw new Error(`MyAnimeList: HTTP ${resp.status}${text ? ' — ' + text.slice(0, 120) : ''}`);
+    throw Object.assign(
+      new Error(`MyAnimeList: HTTP ${resp.status}${text ? ' — ' + text.slice(0, 120) : ''}`),
+      { statusCode: resp.status }
+    );
   }
 
   return resp.json();
@@ -116,7 +121,7 @@ function normalizeManga(m) {
   }
 
   const genres = (m.genres || []).map(g => g.name).filter(Boolean);
-  const score = m.mean != null ? parseFloat(m.mean) : null;
+  const score = m.mean > 0 ? parseFloat(m.mean) : null;
   const coverUrl = m.main_picture?.large || m.main_picture?.medium || null;
 
   return {
@@ -134,14 +139,6 @@ function normalizeManga(m) {
     source:    'myanimelist',
   };
 }
-
-// ── Title cleaning ────────────────────────────────────────────────────────────
-// Shared with the AniList integration so every metadata source sees the same
-// cleaned search string. See anilist.js → cleanSearchTitle for the full
-// rule set (scanner tags, volume/chapter markers, year ranges,
-// release-quality words).
-
-const { cleanSearchTitle } = require('./anilist');
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
@@ -161,24 +158,33 @@ const NSFW_PARAM_VALUE = 'true';
 const MAL_REQUEST_INTERVAL_MS = 1000;
 const MAL_BATCH_CONCURRENCY = 3;
 const MAL_BATCH_INTERVAL_MS = 350;
+// MAL answers HTTP 400 "invalid q" to queries over 64 characters (or under 3).
+// Undocumented; measured against the live API in December 2026.
+const MAL_MAX_QUERY_LENGTH = 64;
 
 /**
- * Auto-fetch: returns the closest match for a title or null.
- * Uses the search endpoint and returns the top result.
+ * Auto-fetch: returns the best match for a title / folder name, or null.
  */
-async function fetchFromMAL(title, clientId) {
-  const q = cleanSearchTitle(title);
-  const params = new URLSearchParams({
-    q,
-    limit:  5,
-    nsfw:   NSFW_PARAM_VALUE,
-    fields: MANGA_FIELDS,
-  });
-  const json = await malRequest(`/manga?${params}`, clientId);
-  const data = json.data;
-  if (!Array.isArray(data) || data.length === 0) return null;
-  const record = normalizeManga(data[0].node);
-  if (record?.mal_id) setCached('myanimelist', record.mal_id, record);
+async function fetchFromMAL(title, clientId, { beforeRetry } = {}) {
+  const match = await findMatch(title, async (q) => {
+    const params = new URLSearchParams({
+      q,
+      limit:  10,
+      nsfw:   NSFW_PARAM_VALUE,
+      fields: MANGA_FIELDS,
+    });
+    const json = await malRequest(`/manga?${params}`, clientId);
+    return (json.data || []).map(({ node }) => ({
+      node,
+      titles:   [node.title, node.alternative_titles?.en, node.alternative_titles?.ja],
+      synonyms: node.alternative_titles?.synonyms,
+      notManga: node.media_type === 'novel' || node.media_type === 'light_novel',
+    }));
+  }, { maxLength: MAL_MAX_QUERY_LENGTH, beforeRetry });
+  if (!match) return null;
+
+  const record = normalizeManga(match.node);
+  setCached('myanimelist', record.mal_id, record);
   return record;
 }
 
@@ -206,7 +212,7 @@ async function searchMAL(query, clientId, page = 1) {
 }
 
 /**
- * Fetch full metadata by a known MAL manga ID.
+ * Fetch full metadata by a known MAL manga ID, or null when it doesn't exist.
  *
  * The detail endpoint does not require an `nsfw` parameter — the request is
  * keyed by ID, not by a search filter — but we still fetch every documented
@@ -214,11 +220,25 @@ async function searchMAL(query, clientId, page = 1) {
  */
 async function fetchByMALId(malId, clientId) {
   const params = new URLSearchParams({ fields: MANGA_FIELDS });
-  const json = await malRequest(`/manga/${malId}?${params}`, clientId);
+  const json = await malRequest(`/manga/${malId}?${params}`, clientId).catch(err => {
+    if (err.statusCode === 404) return null; // entry was deleted upstream
+    throw err;
+  });
   if (!json || !json.id) return null;
   const record = normalizeManga(json);
   if (record?.mal_id) setCached('myanimelist', record.mal_id, record);
   return record;
+}
+
+let _nextSlotAt = 0;
+
+// Stagger request *starts* across all workers of every running batch — the slot
+// is module-wide, so each request waits until everybody before it has cleared its window.
+async function takeSlot() {
+  const now     = Date.now();
+  const startAt = Math.max(now, _nextSlotAt);
+  _nextSlotAt   = startAt + MAL_BATCH_INTERVAL_MS;
+  if (startAt > now) await new Promise(r => setTimeout(r, startAt - now));
 }
 
 /**
@@ -229,34 +249,24 @@ async function fetchByMALId(malId, clientId) {
  * stagger caps total throughput at roughly 3 req/sec; the shared 429 cooldown
  * inside `malRequest` makes peer workers pause together when MAL pushes back.
  *
- * Per-item failures resolve to `null` rather than throwing, so a single bad
- * lookup doesn't poison the rest of the batch.
+ * A failed item resolves to its Error rather than throwing, so one bad lookup
+ * doesn't poison the rest and the caller can tell it apart from "no match"
+ * (null). `fn` receives `takeSlot` to pace any extra requests it makes.
  */
 async function malBatch(items, fn) {
   if (!items.length) return [];
   const results = new Array(items.length);
   let nextIndex = 0;
-  let nextSlotAt = 0;
 
   async function worker() {
     while (true) {
       const i = nextIndex++;
       if (i >= items.length) return;
-
-      // Stagger request *starts* across all workers — the slot variable is
-      // shared, so worker N waits until everybody before it has cleared its
-      // window. With 3 workers and a 350 ms interval that's ~3 req/sec total.
-      const now      = Date.now();
-      const startAt  = Math.max(now, nextSlotAt);
-      nextSlotAt     = startAt + MAL_BATCH_INTERVAL_MS;
-      const wait     = startAt - now;
-      if (wait > 0) await new Promise(r => setTimeout(r, wait));
-
+      await takeSlot();
       try {
-        results[i] = await fn(items[i]);
+        results[i] = await fn(items[i], takeSlot);
       } catch (err) {
-        // Fall through with null; the caller logs/aggregates errors.
-        results[i] = null;
+        results[i] = err;
       }
     }
   }
@@ -269,18 +279,18 @@ async function malBatch(items, fn) {
 /**
  * Batched fetch-by-ID. Mirrors `fetchBatchByAniListIds` so the bulk loop has
  * a uniform interface across both metadata sources. Returns results in the
- * same order as `ids`; null slots mean the lookup returned no record.
+ * same order as `ids`; a slot holds an Error when its lookup failed.
  */
 async function fetchBatchByMALIds(malIds, clientId) {
   return malBatch(malIds, id => fetchByMALId(Number(id), clientId));
 }
 
 /**
- * Batched search-by-title. Each title runs through `cleanSearchTitle` inside
- * `fetchFromMAL`; null entries mean "no match found".
+ * Batched search-by-title. A slot is null for "no match found" and an Error
+ * when the lookup failed.
  */
 async function fetchBatchFromMAL(titles, clientId) {
-  return malBatch(titles, t => fetchFromMAL(t, clientId));
+  return malBatch(titles, (t, takeSlot) => fetchFromMAL(t, clientId, { beforeRetry: takeSlot }));
 }
 
 module.exports = {

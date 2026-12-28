@@ -1,5 +1,6 @@
 const fetch = require('node-fetch');
 const { setCached } = require('./cache');
+const { findMatch } = require('./titleMatch');
 
 const MU_API_BASE = 'https://api.mangaupdates.com/v1';
 
@@ -63,7 +64,10 @@ async function muRequest(method, path, body = null, attempt = 0) {
 
   if (!resp.ok) {
     const text = await resp.text().catch(() => '');
-    throw new Error(`MangaUpdates: HTTP ${resp.status}${text ? ' — ' + text.slice(0, 120) : ''}`);
+    throw Object.assign(
+      new Error(`MangaUpdates: HTTP ${resp.status}${text ? ' — ' + text.slice(0, 120) : ''}`),
+      { statusCode: resp.status }
+    );
   }
 
   return resp.json();
@@ -135,10 +139,11 @@ function normalizeSeries(m) {
   const cover_url = m.image?.url?.original || m.image?.url?.thumb || null;
 
   // `bayesian_rating` is already a 0–10 float — same scale Momotaro stores.
+  // 0 means "no votes yet", which must not count towards the average.
   let score = null;
   if (m.bayesian_rating != null) {
     const r = parseFloat(m.bayesian_rating);
-    if (Number.isFinite(r)) score = r;
+    if (r > 0) score = r;
   }
 
   return {
@@ -158,31 +163,31 @@ function normalizeSeries(m) {
   };
 }
 
-// Title cleaner shared with AniList / MAL so all three sources see the
-// same scrubbed search string (release-group brackets, vol/chap markers,
-// year ranges, quality tags removed).
-const { cleanSearchTitle } = require('./anilist');
-
 /**
- * Auto-fetch: returns the best-match record for a title or null.
+ * Auto-fetch: returns the best match for a title / folder name, or null.
  *
  * The /series/search endpoint returns lightweight `record` objects that
  * omit several fields we rely on (`authors`, full `description`, etc.).
- * After picking the top hit we round-trip through fetchByMangaUpdatesId so
+ * After picking a hit we round-trip through fetchByMangaUpdatesId so
  * the caller gets — and the cache stores — a fully-detailed record.
  */
-async function fetchFromMangaUpdates(title) {
-  const search = cleanSearchTitle(title);
-  if (!search) return null;
-  const json = await muRequest('POST', '/series/search', {
-    search,
-    page:    1,
-    perpage: 5,
-    stype:   'title',
-  });
-  const first = json?.results?.[0]?.record;
-  if (!first?.series_id) return null;
-  return fetchByMangaUpdatesId(first.series_id);
+async function fetchFromMangaUpdates(title, { beforeRetry } = {}) {
+  const match = await findMatch(title, async (search) => {
+    const json = await muRequest('POST', '/series/search', {
+      search,
+      page:    1,
+      perpage: 10,
+      stype:   'title',
+    });
+    return (json?.results || []).filter(r => r?.record?.series_id).map(r => ({
+      seriesId: r.record.series_id,
+      // `hit_title` is the associated name that matched, which is often the
+      // English title of a series filed under its romanised one.
+      titles:   [r.hit_title, r.record.title],
+      notManga: r.record.type === 'Novel' || r.record.type === 'Artbook',
+    }));
+  }, { beforeRetry });
+  return match ? fetchByMangaUpdatesId(match.seriesId) : null;
 }
 
 /** Manual search: returns up to 10 results for user selection. */
@@ -206,12 +211,26 @@ async function searchMangaUpdates(query, page = 1) {
   return results;
 }
 
-/** Fetch full metadata by a known MangaUpdates series ID. */
+/** Fetch full metadata by a known MangaUpdates series ID, or null when it doesn't exist. */
 async function fetchByMangaUpdatesId(seriesId) {
-  const json = await muRequest('GET', `/series/${seriesId}`);
+  const json = await muRequest('GET', `/series/${seriesId}`).catch(err => {
+    if (err.statusCode === 404) return null; // entry was deleted upstream
+    throw err;
+  });
   const record = normalizeSeries(json);
   if (record?.mangaupdates_id) setCached('mangaupdates', record.mangaupdates_id, record);
   return record;
+}
+
+let _nextSlotAt = 0;
+
+// Stagger request *starts* across all workers of every running batch — the slot
+// is module-wide, so each request waits until everybody before it has cleared its window.
+async function takeSlot() {
+  const now     = Date.now();
+  const startAt = Math.max(now, _nextSlotAt);
+  _nextSlotAt   = startAt + MU_BATCH_INTERVAL_MS;
+  if (startAt > now) await new Promise(r => setTimeout(r, startAt - now));
 }
 
 /**
@@ -221,30 +240,24 @@ async function fetchByMangaUpdatesId(seriesId) {
  * to issue several requests in parallel with a per-start stagger that caps
  * total throughput at MU_BATCH_CONCURRENCY ÷ MU_BATCH_INTERVAL_MS req/sec.
  *
- * Per-item failures resolve to `null` so a single bad lookup doesn't
- * poison the rest of the chunk.
+ * A failed item resolves to its Error rather than throwing, so one bad lookup
+ * doesn't poison the rest and the caller can tell it apart from "no match"
+ * (null). `fn` receives `takeSlot` to pace any extra requests it makes.
  */
 async function muBatch(items, fn) {
   if (!items.length) return [];
   const results = new Array(items.length);
   let nextIndex  = 0;
-  let nextSlotAt = 0;
 
   async function worker() {
     while (true) {
       const i = nextIndex++;
       if (i >= items.length) return;
-
-      const now      = Date.now();
-      const startAt  = Math.max(now, nextSlotAt);
-      nextSlotAt     = startAt + MU_BATCH_INTERVAL_MS;
-      const wait     = startAt - now;
-      if (wait > 0) await new Promise(r => setTimeout(r, wait));
-
+      await takeSlot();
       try {
-        results[i] = await fn(items[i]);
-      } catch {
-        results[i] = null;
+        results[i] = await fn(items[i], takeSlot);
+      } catch (err) {
+        results[i] = err;
       }
     }
   }
@@ -259,7 +272,7 @@ async function fetchBatchByMangaUpdatesIds(ids) {
 }
 
 async function fetchBatchFromMangaUpdates(titles) {
-  return muBatch(titles, t => fetchFromMangaUpdates(t));
+  return muBatch(titles, (t, takeSlot) => fetchFromMangaUpdates(t, { beforeRetry: takeSlot }));
 }
 
 module.exports = {

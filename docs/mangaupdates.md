@@ -56,7 +56,7 @@ Normalisation is in [server/src/metadata/mangaupdates.js](../server/src/metadata
 
 ## Title Cleaning
 
-Before any search Momotaro runs the title through the shared `cleanSearchTitle` helper from [server/src/metadata/anilist.js](../server/src/metadata/anilist.js) — release-group brackets, volume/chapter markers, year ranges, and quality tags are stripped. The same helper feeds AniList and MAL, so all three sources see an identical scrubbed string.
+See [api.md § Bulk Metadata Pull](./api.md#bulk-metadata-pull): cleaning, shortening and match verification are shared by all providers via [server/src/metadata/titleMatch.js](../server/src/metadata/titleMatch.js).
 
 ## Cover Storage
 
@@ -80,7 +80,7 @@ Bulk pulls therefore use **bounded concurrency** — same pattern as the MAL int
 | `MU_BATCH_INTERVAL_MS` | 350 | Minimum time between successive request *starts* across all workers |
 | `MU_REQUEST_INTERVAL_MS` | 1 000 | Strict-sequential floor used by code paths that don't run through the batch helper |
 
-Steady-state throughput is **~3 req/sec** (concurrency ÷ stagger). The bulk metadata route slices `toRefresh` and `toSearch` into chunks of `MU_CHUNK_SIZE = 30`; after each chunk completes the `last_metadata_fetch_attempt_at` column is stamped, so a long-running bulk pull's progress is durable even if the server restarts.
+Steady-state throughput is **~3 req/sec** (concurrency ÷ stagger). The bulk metadata route hands titles over in chunks of 30 and writes to the DB after each chunk, so a long-running bulk pull's progress is durable even if the server restarts.
 
 ### 429 / 503 handling — shared cooldown
 
@@ -94,7 +94,7 @@ This keeps three concurrent workers from each hammering MangaUpdates after a 429
 
 ### Per-item failure semantics
 
-`fetchBatchByMangaUpdatesIds` and `fetchBatchFromMangaUpdates` resolve a per-item lookup failure to `null` rather than throwing — one bad ID or a flaky single response never poisons the rest of the chunk. The bulk route also wraps each per-item DB write in its own `try` so an individual `applyMetadataToManga` failure increments the error counter and continues.
+`fetchBatchByMangaUpdatesIds` and `fetchBatchFromMangaUpdates` resolve a failed lookup to its `Error` rather than throwing — one bad ID never poisons the rest of the chunk, and the bulk route can count it as an error instead of "no match" (`null`).
 
 ## Caching
 
@@ -125,7 +125,7 @@ Establishing a MangaUpdates linkage on a manga that's already AniList-displayed 
 | `GET /api/mangaupdates/search?q=…&page=…` | Manual search — returns up to 10 normalised results |
 | `POST /api/manga/:id/refresh-mangaupdates-metadata` | Auto-fetch by title, apply the closest match |
 | `POST /api/manga/:id/apply-mangaupdates-metadata` | Apply a specific entry by `mangaupdates_id` (selected via the manual-search modal) |
-| `POST /api/libraries/:id/bulk-metadata` with `source: "mangaupdates"` | Bulk refresh / fetch over an entire library |
+| `POST /api/libraries/:id/bulk-metadata` with `source: "mangaupdates"` | Link manga not yet on MangaUpdates by folder name; update ratings from every linked source |
 | `POST /api/manga/:id/reset-metadata` with `source: "mangaupdates"` | Break the MangaUpdates linkage |
 | `POST /api/manga/:id/export-metadata` with `source: "mangaupdates"` | Write `metadata.json` from the cached MangaUpdates record (no upstream ping) |
 

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useLocation } from 'react-router-dom';
+import { useAppActive } from '../hooks/useAppActive';
 
 // Source of truth for "are we online and the server is reachable". Three
 // independent signals are combined:
@@ -26,6 +27,8 @@ const LS_WIFI_ONLY_KEY     = 'momotaro_wifi_only_downloads';
 const PING_INTERVAL_MS_ONLINE  = 30_000;
 const PING_INTERVAL_MS_OFFLINE = 7_500;
 const PING_TIMEOUT_MS          = 5_000;
+// Pause before the second ping that confirms the server is really unreachable.
+const PING_CONFIRM_DELAY_MS    = 1_000;
 
 const Ctx = createContext({
   mode:           'online',
@@ -104,21 +107,47 @@ export function ConnectivityProvider({ children, getServerUrl }) {
   const [wifiOnly, setWifiOnlyState]  = useState(readStoredWifiOnly);
   const pingAbortRef = useRef(null);
 
-  // Single ping helper, abortable so a manual retry cancels any in-flight
-  // ping before re-running.
+  // Single ping helper. A newer call supersedes an in-flight one: the old
+  // request is aborted and its result ignored, because an aborted ping looks
+  // just like an unreachable server.
+  //
+  // One failure isn't enough to go offline. The first request after the device
+  // wakes up often fails on a stale connection, so a second ping confirms it.
   const doPing = useCallback(async () => {
     if (pingAbortRef.current) pingAbortRef.current.abort();
-    const ctrl = new AbortController();
-    pingAbortRef.current = ctrl;
-    const timeout = setTimeout(() => ctrl.abort(), PING_TIMEOUT_MS);
-    try {
-      const ok = await pingServer(getServerUrl, ctrl.signal);
-      setReachable(ok);
-      return ok;
-    } finally {
-      clearTimeout(timeout);
+    const run = new AbortController();
+    pingAbortRef.current = run;
+
+    const attempt = async () => {
+      const ctrl = new AbortController();
+      const abort = () => ctrl.abort();
+      run.signal.addEventListener('abort', abort, { once: true });
+      const timeout = setTimeout(abort, PING_TIMEOUT_MS);
+      try {
+        return await pingServer(getServerUrl, ctrl.signal);
+      } finally {
+        clearTimeout(timeout);
+        run.signal.removeEventListener('abort', abort);
+      }
+    };
+
+    let ok = await attempt();
+    if (!ok && !run.signal.aborted) {
+      await new Promise(resolve => { setTimeout(resolve, PING_CONFIRM_DELAY_MS); });
+      if (!run.signal.aborted) ok = await attempt();
     }
+    if (!run.signal.aborted) setReachable(ok);
+    return ok;
   }, [getServerUrl]);
+
+  // Timers are frozen in the background, so what we last knew may be old. Check
+  // again as soon as the app returns to the foreground.
+  const active = useAppActive();
+  const wasActiveRef = useRef(active);
+  useEffect(() => {
+    if (active && !wasActiveRef.current) doPing();
+    wasActiveRef.current = active;
+  }, [active, doPing]);
 
   // OS-level connectivity. On native we prefer @capacitor/network because
   // the WebView `online`/`offline` events don't fire reliably on Android.

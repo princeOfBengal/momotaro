@@ -285,14 +285,20 @@ export function PreferencesProvider({ children }) {
  *     today's UX where Home doesn't wait on settings to paint).
  *   - Writing is optimistic — the local value flips immediately and the
  *     server PUT is debounced.
+ *   - An inline default such as `[]` is a new object on every render, so the
+ *     first equal one is kept. Otherwise any effect or callback depending on
+ *     the value would re-run after every render; on Home that meant refetching
+ *     /api/home in an endless loop.
  */
 export function useUserPref(key, defaultValue) {
   const ctx = useContext(PreferencesContext);
   if (!ctx) throw new Error('useUserPref must be used within a PreferencesProvider');
   const { prefs, setPref } = ctx;
+  const defaultRef = useRef(defaultValue);
+  defaultRef.current = preferPrev(defaultRef.current, defaultValue);
   const value = prefs && Object.prototype.hasOwnProperty.call(prefs, key)
     ? prefs[key]
-    : defaultValue;
+    : defaultRef.current;
   const set = useCallback((v) => setPref(key, v), [key, setPref]);
   return [value, set];
 }

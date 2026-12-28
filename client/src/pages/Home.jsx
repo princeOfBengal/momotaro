@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState, useCallback, lazy, Suspense, memo } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useCallback, lazy, Suspense, memo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { api } from '../api/client';
+import { api, isOfflineNow } from '../api/client';
 import Ribbon from '../components/Ribbon';
 import AppSidebar from '../components/AppSidebar';
 import { useUserPref } from '../context/PreferencesContext';
 import { useLibraryNames } from '../hooks/useLibraryNames';
+import { useAutoRecover } from '../hooks/useAutoRecover';
+import { isTransientError } from '../utils/recovery';
 // MangaCard is also statically imported by Library, so it lives in the main
 // chunk regardless — no benefit to lazy-loading it here.
 import MangaCard from '../components/MangaCard';
@@ -314,6 +316,8 @@ export default function Home() {
   const [data, setData]       = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState(null);
+  const [failed, setFailed]   = useState(false);      // last load failed, worth retrying
+  const [offlineData, setOfflineData] = useState(false); // `data` is the offline copy
 
   // Per-user, server-synced preferences. Defaults match Home's pre-rollout
   // behaviour so an empty prefs store renders exactly the same page.
@@ -396,7 +400,13 @@ export default function Home() {
     };
   }, [loadLibraries, loadReadingLists]);
 
+  // Bumped by each load() so only the latest one updates the page. A request
+  // stalled by a dead connection can fail long after its retry succeeded.
+  const loadSeqRef = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    const offline = isOfflineNow();
     try {
       setLoading(true);
       const fetched = await api.getHome({
@@ -411,12 +421,17 @@ export default function Home() {
         genreRibbonCount,
         recentWindowHours,
       });
+      if (seq !== loadSeqRef.current) return;
       setData(fetched);
+      setOfflineData(offline);
       setError(null);
+      setFailed(false);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err.message);
+      setFailed(isTransientError(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [
     genreMinScore, discoverMinScore, excludedGenres, minMatchCount,
@@ -444,6 +459,11 @@ export default function Home() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useAutoRecover({
+    reload: () => { load(); loadLibraries(); loadReadingLists(); },
+    loading, failed, offlineData,
+  });
 
   // Debounced search. 300 ms matches the Library page so cross-page muscle
   // memory is consistent. Empty query → reset state and let the ribbons show.
@@ -672,7 +692,7 @@ export default function Home() {
         <>
         {loading && !data && <HomeSkeleton />}
 
-        {error && !data && (
+        {error && !data && !loading && (
           <div className="error-message">
             <h2>Failed to load Home</h2>
             <p>{error}</p>

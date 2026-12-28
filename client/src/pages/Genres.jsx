@@ -1,7 +1,9 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { api } from '../api/client';
+import { api, isOfflineNow } from '../api/client';
 import AppSidebar from '../components/AppSidebar';
+import { useAutoRecover } from '../hooks/useAutoRecover';
+import { isTransientError } from '../utils/recovery';
 import './Library.css';
 import './Home.css';
 import './Genres.css';
@@ -15,6 +17,9 @@ export default function Genres() {
   const navigate = useNavigate();
   const [genres, setGenres] = useState(null);
   const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [offlineData, setOfflineData] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [libraries, setLibraries] = useState([]);
@@ -33,16 +38,28 @@ export default function Genres() {
   }, [loadLibraries, loadReadingLists]);
 
   const load = useCallback(async () => {
+    const offline = isOfflineNow();
+    setLoading(true);
     try {
       const data = await api.getGenres();
       setGenres(data);
+      setOfflineData(offline);
       setError(null);
+      setFailed(false);
     } catch (err) {
       setError(err.message);
+      setFailed(isTransientError(err));
+    } finally {
+      setLoading(false);
     }
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  useAutoRecover({
+    reload: () => { load(); loadLibraries(); loadReadingLists(); },
+    loading, failed, offlineData,
+  });
 
   function handleGenreClick(genre) {
     navigate('/library', { state: { search: genre } });

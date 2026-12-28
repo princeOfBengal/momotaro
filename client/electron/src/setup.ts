@@ -210,6 +210,19 @@ export class ElectronCapacitorApp {
       }
     });
 
+    // Recover from a dead renderer. When its process crashes or is killed for
+    // memory, the window stays open but blank until the app is restarted, so
+    // reload it. A second death soon after is left alone: the page is then
+    // crashing on load, and reloading would only loop.
+    let lastRendererReload = 0;
+    this.MainWindow.webContents.on('render-process-gone', (_event, details) => {
+      if (details.reason === 'clean-exit') return;
+      console.warn(`Renderer gone (${details.reason}, exit code ${details.exitCode})`);
+      if (Date.now() - lastRendererReload < 10_000) return;
+      lastRendererReload = Date.now();
+      this.MainWindow.webContents.reload();
+    });
+
     // Link electron plugins into the system.
     setupCapacitorElectronPlugins();
 

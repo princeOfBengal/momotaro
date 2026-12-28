@@ -18,6 +18,8 @@ import {
 import { getOfflineChapter as getOfflineChapterRow } from '../api/offlineDb';
 import { resumeAfterUnlock as downloaderResumeAfterUnlock } from '../api/downloader';
 import { useReaderSettings } from '../hooks/useReaderSettings';
+import { useAutoRecover } from '../hooks/useAutoRecover';
+import { isTransientError } from '../utils/recovery';
 import './Reader.css';
 
 const PROGRESS_DEBOUNCE_MS = 2000;
@@ -115,6 +117,7 @@ export default function Reader() {
   const [allChapters, setAllChapters] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [failed, setFailed] = useState(false); // last load failed, worth retrying
 
   // Reader settings — persisted to localStorage via the shared hook (keys,
   // defaults, legacy migrations, and per-setting persistence all live there;
@@ -446,6 +449,8 @@ export default function Reader() {
         setChapter(ch);
         setPages(pgs);
         setExtracting(stillExtracting);
+        setError(null);
+        setFailed(false);
         setLoading(false);
       } catch (err) {
         if (cancelled) return;
@@ -454,6 +459,7 @@ export default function Reader() {
           setLoading(false);
         } else {
           setError(err.message);
+          setFailed(isTransientError(err));
           setLoading(false);
         }
       }
@@ -492,6 +498,10 @@ export default function Reader() {
         .catch(() => { /* shim not loaded — fine */ });
     };
   }, [chapterId, reloadKey]);
+
+  // Failed opens only. A chapter already on screen is left alone, even when its
+  // pages come from the offline copy.
+  useAutoRecover({ reload: () => setReloadKey(k => k + 1), loading, failed });
 
   // Offline windowed-load re-render.
   //
@@ -591,7 +601,7 @@ export default function Reader() {
       setManga(m);
       setAllChapters(chs.sort(compareChapters));
     }).catch(() => {});
-  }, [mangaId]);
+  }, [mangaId, reloadKey]);
 
   // Load art gallery page IDs so the Add-to-Gallery button reflects the current state
   useEffect(() => {
@@ -602,7 +612,7 @@ export default function Reader() {
       setGalleryPageIds(new Set(items.map(it => it.page_id)));
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [mangaId]);
+  }, [mangaId, reloadKey]);
 
   // Sync current page to URL
   useEffect(() => {

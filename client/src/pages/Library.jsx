@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useCallback, useDeferredValue, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { api } from '../api/client';
+import { api, isOfflineNow } from '../api/client';
 import AppSidebar from '../components/AppSidebar';
 import VirtualizedMangaGrid from '../components/VirtualizedMangaGrid';
 import LetterJumpRail from '../components/LetterJumpRail';
 import { useScrollPosition } from '../hooks/useScrollPosition';
 import { useLibraryNames } from '../hooks/useLibraryNames';
+import { useAutoRecover } from '../hooks/useAutoRecover';
+import { isTransientError } from '../utils/recovery';
 import { useConnectivity } from '../context/ConnectivityContext';
 import { useUserPref } from '../context/PreferencesContext';
 import { appendUnique, browseCountKey as makeBrowseCountKey, shouldPersistDepth, rehydrateTarget, getSnapshot, putSnapshot } from './libraryPagination';
@@ -92,6 +94,8 @@ export default function Library() {
   const [manga, setManga] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [failed, setFailed] = useState(false);           // last load failed, worth retrying
+  const [offlineData, setOfflineData] = useState(false); // `manga` is the offline copy
 
   // ── Search state ─────────────────────────────────────────────────────────
   // Replicates Home.jsx. `null` is the idle sentinel ("no search active");
@@ -204,6 +208,7 @@ export default function Library() {
   const load = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     const superseded = () => seq !== loadSeqRef.current;
+    const offline = isOfflineNow();
     try {
       setLoading(true);
       // Disarm infinite-scroll for the duration of the refetch. The grid is
@@ -234,7 +239,9 @@ export default function Library() {
           setNextCursor(snap.cursor);
           setHasMore(snap.hasMore);
           loadedKeyRef.current = browseCountKey;
+          setOfflineData(false); // offline rows are never snapshotted
           setError(null);
+          setFailed(false);
           return;
         }
 
@@ -286,10 +293,13 @@ export default function Library() {
       // The data now corresponds to this key — allow the persist effect to
       // record its depth.
       loadedKeyRef.current = browseCountKey;
+      setOfflineData(offline);
       setError(null);
+      setFailed(false);
     } catch (err) {
       if (superseded()) return;
       setError(err.message);
+      setFailed(isTransientError(err));
     } finally {
       // Only the still-current load owns the loading flag — a superseded one
       // must leave it set so the newer load's spinner stays up until it settles.
@@ -298,6 +308,11 @@ export default function Library() {
   }, [sort, activeLibrary, activeList, seekLetter, browseCountKey]);
 
   useEffect(() => { load(); }, [load]);
+
+  useAutoRecover({
+    reload: () => { load(); loadLibraries(); loadReadingLists(); },
+    loading, failed, offlineData,
+  });
 
   // Persist the anchored letter so back-from-detail (a remount) restores it.
   // Keyed by location.key, so it's scoped to this exact history entry.
@@ -331,6 +346,9 @@ export default function Library() {
   // LRU-evicted. Only meaningful in cursor-browse mode; reading-list / unbounded
   // paths load everything at once so there's nothing to rehydrate.
   useEffect(() => {
+    // A snapshot of the offline copy would be restored in place of the server's
+    // rows after reconnecting.
+    if (offlineData) return;
     if (!shouldPersistDepth({
       loading,
       activeList,
@@ -349,7 +367,7 @@ export default function Library() {
     // run on every settle, including after each loadMore append.
     putSnapshot(browseSnapshots, browseCountKey, { rows: manga, cursor: nextCursor, hasMore, ts: Date.now() });
     try { sessionStorage.setItem(browseCountKey, String(manga.length)); } catch {}
-  }, [manga, nextCursor, hasMore, loading, activeList, browseCountKey]);
+  }, [manga, nextCursor, hasMore, loading, activeList, browseCountKey, offlineData]);
 
   // ── Search fetch ─────────────────────────────────────────────────────────
   // Debounced first-page search. Local `cancelled` flag (no AbortController),

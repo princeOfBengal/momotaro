@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { api } from '../api/client';
+import { api, isOfflineNow } from '../api/client';
 import { appAlert, appConfirm } from '../dialog/dialogService';
+import { useAutoRecover } from '../hooks/useAutoRecover';
+import { isTransientError } from '../utils/recovery';
 import './Libraries.css';
 
 // ── Shared library form ───────────────────────────────────────────────────────
@@ -72,11 +74,21 @@ export default function Libraries() {
   const [editError, setEditError] = useState(null);
   const [scanning, setScanning] = useState(null);
 
-  useEffect(() => {
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [offlineData, setOfflineData] = useState(false);
+
+  const load = useCallback(() => {
+    const offline = isOfflineNow();
+    setLoading(true);
     api.getLibraries()
-      .then(data => setLibraries(data))
-      .catch(() => setLibraries([]));
+      .then(data => { setLibraries(data); setOfflineData(offline); setFailed(false); })
+      .catch(err => { setLibraries(prev => prev ?? []); setFailed(isTransientError(err)); })
+      .finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => { load(); }, [load]);
+  useAutoRecover({ reload: load, loading, failed, offlineData });
 
   async function handleAdd(name, path) {
     setAddError(null);

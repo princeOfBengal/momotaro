@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useCallback, useDeferredValue, useMemo, useRef } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { api } from '../api/client';
+import { api, isOfflineNow } from '../api/client';
 import { useAdminTask } from '../hooks/useAdminTask';
+import { useAutoRecover } from '../hooks/useAutoRecover';
+import { isTransientError } from '../utils/recovery';
 import { useConnectivity } from '../context/ConnectivityContext';
 import { useUserPref, usePreferences } from '../context/PreferencesContext';
 import { shuffleWithSeed } from '../utils/shuffle';
@@ -1872,6 +1874,9 @@ export default function MangaDetail() {
   const [manga, setManga] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [failed, setFailed] = useState(false);           // last load failed, worth retrying
+  const [offlineData, setOfflineData] = useState(false); // `manga` is the offline copy
+  const [reloadKey, setReloadKey] = useState(0);         // bump to refetch everything
 
   // Discover Similar Manga — titles sharing ≥75% of this manga's tags, gated by
   // the user's Discover quality threshold (home_discover_min_score), forwarded
@@ -2012,23 +2017,36 @@ export default function MangaDetail() {
   // secondary data below degrades its own widgets instead. (Previously all
   // four requests sat in one Promise.all, so first paint waited on the
   // slowest of them and any single rejection errored the entire page.)
+  const loadedIdRef = useRef(null);
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
+    const offline = isOfflineNow();
+    // Replacing the offline copy of the manga already on screen happens quietly.
+    const quiet = loadedIdRef.current === id;
+    if (!quiet) {
+      loadedIdRef.current = null;
+      setLoading(true);
+      setError(null);
+    }
     api.getManga(id)
       .then(mangaData => {
         if (cancelled) return;
+        loadedIdRef.current = id;
         setManga(mangaData);
+        setOfflineData(offline);
+        setFailed(false);
         setLoading(false);
       })
       .catch(err => {
-        if (cancelled) return;
+        if (cancelled || quiet) return;
         setError(err.message);
+        setFailed(isTransientError(err));
         setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [id]);
+  }, [id, reloadKey]);
+
+  useAutoRecover({ reload: () => setReloadKey(k => k + 1), loading, failed, offlineData });
 
   // Secondary data — the AniList tracking panel and the Lists dropdown.
   // Fired in parallel with getManga but never blocks first paint. State is
@@ -2054,7 +2072,7 @@ export default function MangaDetail() {
       setMangaListIds(new Set(listIds));
     });
     return () => { cancelled = true; };
-  }, [id]);
+  }, [id, reloadKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2065,7 +2083,7 @@ export default function MangaDetail() {
       setGalleryLoading(false);
     }).catch(() => { if (!cancelled) setGalleryLoading(false); });
     return () => { cancelled = true; };
-  }, [id]);
+  }, [id, reloadKey]);
 
   // Reset the viewport gate when navigating to a different manga — the route
   // component is reused across :id changes, so without this a page opened after

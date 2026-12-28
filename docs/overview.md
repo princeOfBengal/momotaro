@@ -10,7 +10,9 @@ operator) has total control over every account — view, export, delete,
 force-logout — and can audit all-users reading history. A single-user install
 keeps working unchanged: the operator can turn the flag off
 (`multi_user_enabled = 0`) for a zero-friction one-library-many-devices setup,
-or just create one account and let everyone share it. Design docs:
+or just create one account and let everyone share it. The admin can also restrict
+a library to chosen accounts
+([Require Elevated Access](./api.md#restricted-libraries)). Design docs:
 [user-accounts.md](./user-accounts.md),
 [user-accounts-compat.md](./user-accounts-compat.md),
 [user-accounts-implementation.md](./user-accounts-implementation.md).
@@ -60,7 +62,7 @@ momotaro/
 │   └── src/
 │       ├── api/               # `client.js` (all API calls + device/user/admin tokens + `rewriteMediaUrls`), plus the offline subsystem — `offlineApi`, `offlineDb`, `offlineFolder`, `offlineStorage`, `offlineCrypto`, `outboxSync`, `downloader`, `downloadKeepAlive`, `immersive` (see [offline.md](./offline.md))
 │       ├── version.js         # APP_VERSION constant — kept in sync with `versionName` in `android/app/build.gradle`
-│       ├── pages/             # Route-level components (Home, Library, MangaDetail, Reader, Settings, EditManga, Libraries, Genres, ArtGallery, ThirdPartySourcing, AnilistCallback, Pairing, Login, Downloads)
+│       ├── pages/             # Route-level components (Home, Library, MangaDetail, Reader, Settings, EditManga, Genres, ArtGallery, ThirdPartySourcing, AnilistCallback, Pairing, Login, Downloads)
 │       │   └── settings/      # Per-tab Settings section components (Anilist, MyAnimeList, Doujinshi, Libraries, Homepage, Reading, Database, Scheduling, ThirdPartySourcing, SystemLogs, Statistics, ClientManagement, PortForwarding, Android, Linux, OfflineDownloads, …) + AdminAuthForms + nativeShell helper — Settings.jsx is now a slim tab router over these
 │       ├── components/        # Shared UI components (AppSidebar, Sidebar, BottomNav, MangaCard, Ribbon, ArtGalleryRibbon, RibbonOrderEditor, GenreChipPicker, ToggleRow, InstallPrompt, UpdateBanner, AdminTaskBanner, RequireAdminAccess, AccountSection, UserManagementBlock, Reader{Paged,Scroll,Controls,EdgeHints}, VirtualizedMangaGrid, LetterJumpRail)
 │       ├── dialog/            # In-app modal subsystem replacing window.alert/confirm/prompt — `DialogProvider`, `dialogService` (`appAlert`/`appConfirm`/`appPrompt` + `ensureAdminAccess`), `AdminUnlockDialog`, `scrollLock`

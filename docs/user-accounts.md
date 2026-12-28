@@ -58,7 +58,7 @@ login/registration (new). This is exactly why an external visitor must pair
 ### Non-goals (this phase)
 - Per-user reader prefs (RTL, page-fit, theme) — stay in `localStorage` per device (§14).
 - OAuth / SSO / external identity providers.
-- Per-user *library visibility* — everyone sees the same catalogue; only reading **state** is partitioned.
+- Per-user *library visibility* — everyone sees the same catalogue; only reading **state** is partitioned. _(Added later as "Require Elevated Access" — see [api.md § Restricted Libraries](./api.md#restricted-libraries).)_
 - Replacing the admin-password model with user roles (kept separate — §11).
 
 ---

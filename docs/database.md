@@ -27,6 +27,7 @@ Multiple library root directories.
 | `name` | TEXT | Display name |
 | `path` | TEXT UNIQUE | Absolute filesystem path |
 | `show_in_all` | INTEGER | 1 = included in "All Libraries" filter |
+| `requires_elevated_access` | INTEGER | 1 = "Require Elevated Access": visible only to admin accounts and the accounts in [`library_access`](#library_access). Default 0. |
 | `last_scan_mtime_ms` | REAL | Library-root `mtimeMs` recorded at the end of the last successful walk. Used by the startup-scan shortcut to skip a re-walk when nothing at the top level has changed (see [scanner.md § Startup Skip](./scanner.md#startup-skip-root-mtime-shortcut)). |
 | `created_at` | INTEGER | Unix timestamp |
 
@@ -395,6 +396,17 @@ admin's all-users audit (`GET /api/admin/reading-history`).
 
 **Indexes:** `idx_reading_history_user_time(user_id, read_at DESC)`, `idx_reading_history_manga(manga_id)`.
 
+### `library_access`
+Accounts granted access to a library with `requires_elevated_access = 1`. Rows are kept while the flag is off, so turning it back on restores the same grants. Admin accounts and the primary account (id 1) always have access and need no row.
+
+| Column | Type | Notes |
+|---|---|---|
+| `user_id` | INTEGER FK | References `users(id)`, CASCADE on delete |
+| `library_id` | INTEGER FK | References `libraries(id)`, CASCADE on delete |
+| `granted_at` | INTEGER | Unix timestamp |
+
+Primary key: `(user_id, library_id)`.
+
 ### `user_anilist_sessions`
 
 Per-Momotaro-user AniList link (Phase 3 — replaces the device-keyed
@@ -507,6 +519,7 @@ Columns added via `addColumnIfMissing` (safe to run on every startup):
 | --- | --- | --- |
 | `libraries` | `show_in_all` | Multi-library "All Libraries" filter |
 | `libraries` | `last_scan_mtime_ms` | Startup-scan root-mtime shortcut |
+| `libraries` | `requires_elevated_access` | Per-account library access |
 | `chapters` | `volume` | Volume-level chapter tracking |
 | `chapters` | `number_end` | Multi-chapter range support (`Ch 10-12`) |
 | `chapters` | `volume_end` | Multi-volume range support (`v17-18`) |

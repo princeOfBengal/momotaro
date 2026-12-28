@@ -130,7 +130,7 @@ function ThirdPartySourcingInner() {
   // ── Initial loads ─────────────────────────────────────────────────────────
 
   useEffect(() => {
-    api.getLibraries().then(setLibraries).catch(() => {});
+    api.adminListLibraries().then(setLibraries).catch(() => {});
     api.getReadingLists().then(setReadingLists).catch(() => {});
     api.listSources().then(s => {
       setSources(s);

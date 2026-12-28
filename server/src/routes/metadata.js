@@ -15,6 +15,7 @@ const {
 const { getCached: getCachedMetadata } = require('../metadata/cache');
 const taskRegistry = require('../admin/taskRegistry');
 const genresCache = require('../genresCache');
+const { hiddenLibraryIds, visibleLibrarySql } = require('../auth/libraryAccess');
 const { getUserAniList } = require('./settings');
 const { requireAdmin } = require('../middleware/auth');
 const { thumbnailPath, ensureShardDir } = require('../scanner/thumbnailPaths');
@@ -1772,7 +1773,8 @@ router.post('/manga/:id/set-thumbnail', asyncWrapper(async (req, res) => {
              c.type AS chapter_type, c.path AS chapter_path
       FROM pages p
       JOIN chapters c ON c.id = p.chapter_id
-      WHERE p.id = ?
+      JOIN manga m    ON m.id = c.manga_id
+      WHERE p.id = ?${visibleLibrarySql(hiddenLibraryIds(db, req.user?.id))}
     `).get(page_id);
     if (!page) return res.status(404).json({ error: 'Page not found' });
 

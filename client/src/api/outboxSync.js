@@ -87,7 +87,8 @@ async function doFlush() {
       // queued offline, so the progress route now rejects it. Drop the row —
       // leaving it would poison-pill the queue (retried on every reconnect,
       // forever). Everything else is treated as transient and retried, on
-      // purpose: 401/403 (token needs refresh), 429/408 (throttled/timeout),
+      // purpose: 401 (token needs refresh), 403 (no access to the library
+      // right now; it may be granted later), 429/408 (throttled/timeout),
       // 5xx, and network errors are all recoverable, and dropping an unsynced
       // progress write on one of those would lose the user's reading position.
       // `err.status` is attached by rawApi (undefined for network failures).

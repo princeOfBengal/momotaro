@@ -1,3 +1,5 @@
+import { getHiddenLibraries, setHiddenLibraries, clearHiddenLibraries } from './hiddenLibraries.js';
+
 // ── Server URL resolution ────────────────────────────────────────────────────
 // PWA / dev: same-origin (BASE = ''), so /api/* hits whatever host served the
 // HTML. Android app (wrapped via Capacitor): the WebView serves files from
@@ -66,16 +68,18 @@ function invalidateGateState() {
   try { localStorage.removeItem(GATE_OK_KEY); } catch (_) { /* storage disabled */ }
 }
 
-// The `browse-data` service-worker cache (StaleWhileRevalidate over
-// /api/home, /api/library, …) is keyed by URL only — request headers are
-// ignored — so per-user payloads cached under account A would be served to
-// account B for one paint after a switch on the same device. Dropping the
-// cache on user-token transitions closes that window; Workbox recreates the
-// cache lazily on the next fetch.
+// The service-worker caches for /api responses are keyed by URL only — request
+// headers are ignored — so payloads cached under account A would be served to
+// account B after a switch on the same device, including series in libraries B
+// has no access to. Dropping the caches on user-token transitions closes that
+// window; Workbox recreates them lazily on the next fetch. Image caches can
+// stay: image URLs name the account (see getMediaToken).
 function clearPerUserSwCaches() {
   try {
     if (typeof caches !== 'undefined' && caches?.delete) {
-      caches.delete('browse-data').catch(() => {});
+      for (const name of ['browse-data', 'chapter-pages-meta', 'api-misc']) {
+        caches.delete(name).catch(() => {});
+      }
     }
   } catch (_) { /* Cache API unavailable (older WebView) — non-fatal */ }
 }
@@ -91,14 +95,16 @@ function getAdminToken() {
   return localStorage.getItem(ADMIN_TOKEN_KEY) || null;
 }
 
-function setAdminToken(token) {
+function setAdminToken(token, mediaToken = null) {
   if (token) localStorage.setItem(ADMIN_TOKEN_KEY, token);
   else       localStorage.removeItem(ADMIN_TOKEN_KEY);
+  storeMediaToken(ADMIN_MEDIA_TOKEN_KEY, token ? mediaToken : null);
   invalidateGateState(); // admin session satisfies the gate — verdict changed
 }
 
 function clearAdminToken() {
   localStorage.removeItem(ADMIN_TOKEN_KEY);
+  localStorage.removeItem(ADMIN_MEDIA_TOKEN_KEY);
   invalidateGateState();
 }
 
@@ -132,21 +138,59 @@ function clearClientToken() {
 // logged-in user's id so non-React utilities (readingProgress) can namespace
 // per-user localStorage without a round-trip.
 const USER_TOKEN_KEY = 'momotaro_user_token';
+// Media tokens go in image URLs as `?u=`, because `<img>` can't send
+// `X-User-Token`. The server uses them to decide whether the account may see
+// images from a library that requires elevated access; they are good for
+// nothing else. An admin session has its own, for browsing without a login.
+const MEDIA_TOKEN_KEY = 'momotaro_media_token';
+const ADMIN_MEDIA_TOKEN_KEY = 'momotaro_admin_media_token';
 const ACTIVE_USER_KEY = 'momotaro_active_user_id';
 
 function getUserToken() {
   return localStorage.getItem(USER_TOKEN_KEY) || null;
 }
 
-function setUserToken(token) {
+// `account` is the login response: it also carries the account's media token and
+// the libraries hidden from it.
+function setUserToken(token, account = {}) {
   if (token) localStorage.setItem(USER_TOKEN_KEY, token);
   else       localStorage.removeItem(USER_TOKEN_KEY);
+  storeMediaToken(MEDIA_TOKEN_KEY, token ? account.media_token : null);
+  clearHiddenLibraries();
+  setHiddenLibraries(account.hidden_library_ids);
   invalidateGateState(); // login / account switch — re-probe before next allow
   clearPerUserSwCaches(); // don't serve the previous account's cached browse data
 }
 
+function storeMediaToken(key, token) {
+  if (token) localStorage.setItem(key, token);
+  else       localStorage.removeItem(key);
+}
+
+function getMediaToken() {
+  if (getUserToken())  return localStorage.getItem(MEDIA_TOKEN_KEY) || null;
+  if (getAdminToken()) return localStorage.getItem(ADMIN_MEDIA_TOKEN_KEY) || null;
+  return null;
+}
+
+// Identity params for an image URL: `t` = paired device, `u` = account.
+function mediaParams() {
+  const params = [];
+  const client = getClientToken();
+  const media  = getMediaToken();
+  if (client) params.push(`t=${encodeURIComponent(client)}`);
+  if (media)  params.push(`u=${encodeURIComponent(media)}`);
+  return params;
+}
+
+function toQuery(params) {
+  return params.length ? `?${params.join('&')}` : '';
+}
+
 function clearUserToken() {
   localStorage.removeItem(USER_TOKEN_KEY);
+  localStorage.removeItem(MEDIA_TOKEN_KEY);
+  clearHiddenLibraries();
   localStorage.removeItem(ACTIVE_USER_KEY);
   invalidateGateState();
   clearPerUserSwCaches();
@@ -183,7 +227,8 @@ function setActiveUserId(id) {
  *      try to load from the asset shell instead of the real Momotaro
  *      server. In the PWA `getServerUrl()` returns '', so the URL is
  *      left relative and resolves same-origin as before.
- *   2. Append `?t=<token>` so the image request carries auth.
+ *   2. Append `?t=<device token>&u=<media token>` (whichever are set) so the
+ *      image request carries auth.
  *
  * External URLs (AniList covers, MangaDex thumbs) pass through.
  * Already-tagged URLs are not double-tagged. Recurses into arrays and
@@ -191,7 +236,7 @@ function setActiveUserId(id) {
  */
 const TOKEN_BEARING_URL_RE = /\/thumbnails\/|\/api\/pages\/\d+\/(?:image|thumb)(?:\?|$|\/)/;
 
-function rewriteMediaUrls(value, serverUrl, token) {
+function rewriteMediaUrls(value, serverUrl, params) {
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') {
     if (!TOKEN_BEARING_URL_RE.test(value)) return value;
@@ -199,23 +244,33 @@ function rewriteMediaUrls(value, serverUrl, token) {
     if (serverUrl && out.startsWith('/')) {
       out = serverUrl + out;
     }
-    if (token && !/[?&]t=/.test(out)) {
-      const sep = out.includes('?') ? '&' : '?';
-      out = `${out}${sep}t=${encodeURIComponent(token)}`;
+    if (params.length && !/[?&][tu]=/.test(out)) {
+      out = `${out}${out.includes('?') ? '&' : '?'}${params.join('&')}`;
     }
     return out;
   }
   if (Array.isArray(value)) {
-    return value.map(v => rewriteMediaUrls(v, serverUrl, token));
+    return value.map(v => rewriteMediaUrls(v, serverUrl, params));
   }
   if (typeof value === 'object') {
     const out = {};
     for (const k of Object.keys(value)) {
-      out[k] = rewriteMediaUrls(value[k], serverUrl, token);
+      out[k] = rewriteMediaUrls(value[k], serverUrl, params);
     }
     return out;
   }
   return value;
+}
+
+// Library access can change while the app is open. The service worker would keep
+// answering from its caches, so ask the server again while the app is in use.
+const ACCESS_CHECK_INTERVAL_MS = 60_000;
+let _lastAccessCheck = 0;
+
+function refreshAccessSoon() {
+  if (Date.now() - _lastAccessCheck < ACCESS_CHECK_INTERVAL_MS) return;
+  if (!getUserToken() && !getAdminToken()) return; // no account to ask about
+  _rawApi.getMe().catch(() => { /* asked again after the interval */ });
 }
 
 async function apiFetch(path, options = {}) {
@@ -244,6 +299,7 @@ async function apiFetch(path, options = {}) {
   const adminToken  = getAdminToken();
   const clientToken = getClientToken();
   const userToken   = getUserToken();
+  const hiddenLibs  = getHiddenLibraries();
   try {
     const resp = await fetch(`${getServerUrl()}${path}`, {
       ...fetchOptions,
@@ -254,6 +310,9 @@ async function apiFetch(path, options = {}) {
         ...(adminToken  ? { 'X-Admin-Token': adminToken } : {}),
         ...(clientToken ? { 'Authorization': `Bearer ${clientToken}` } : {}),
         ...(userToken   ? { 'X-User-Token': userToken } : {}),
+        // Only a cache key: the server's `Vary` names it, so the browser stops
+        // reusing responses from before the account's access changed.
+        ...(hiddenLibs.length ? { 'X-Library-Access': hiddenLibs.join(',') } : {}),
         ...fetchOptions.headers,
       },
     });
@@ -267,14 +326,14 @@ async function apiFetch(path, options = {}) {
       err.body = json;
       throw err;
     }
+    refreshAccessSoon();
     // Rewrite any `/thumbnails/*` and `/api/pages/N/image` URLs the server
     // baked into the response so `<img src>` requests (a) hit the real
     // server instead of the Capacitor asset shell, and (b) carry the
-    // auth token. Gated on clientToken: pre-pairing flows (health check,
-    // pairing handshake) intentionally skip the walk to preserve the
-    // original code path. Post-pairing the token is always present, which
-    // is when image URLs need fixing up anyway.
-    const rewritten = clientToken ? rewriteMediaUrls(json, getServerUrl(), clientToken) : json;
+    // identity tokens. Skipped when there are none (pre-pairing flows, or a
+    // single-user install on the LAN), where the URLs work as they are.
+    const media = mediaParams();
+    const rewritten = media.length ? rewriteMediaUrls(json, getServerUrl(), media) : json;
     if (raw) return rewritten;
     return rewritten.data !== undefined ? rewritten.data : rewritten;
   } catch (err) {
@@ -512,6 +571,15 @@ const _rawApi = {
     apiFetch('/api/libraries', { method: 'POST', body: JSON.stringify(body) }),
   updateLibrary: (id, body) =>
     apiFetch(`/api/libraries/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  // Every library regardless of the signed-in account's access (admin session).
+  adminListLibraries: () => apiFetch('/api/admin/libraries'),
+  // Accounts with access to a library that requires elevated access.
+  adminGetLibraryAccess: (id) => apiFetch(`/api/admin/libraries/${id}/access`),
+  adminSetLibraryAccess: (id, userId, granted) =>
+    apiFetch(`/api/admin/libraries/${id}/access/${userId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ granted }),
+    }),
   deleteLibrary: (id) =>
     apiFetch(`/api/libraries/${id}`, { method: 'DELETE' }),
   scanLibrary: (id) =>
@@ -889,7 +957,7 @@ const _rawApi = {
       method: 'POST',
       body: JSON.stringify({ username, password, display_name: displayName }),
     });
-    if (data?.user_token) setUserToken(data.user_token);
+    if (data?.user_token) setUserToken(data.user_token, data);
     if (data?.user?.id != null) setActiveUserId(data.user.id);
     return data;
   },
@@ -898,7 +966,7 @@ const _rawApi = {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     });
-    if (data?.user_token) setUserToken(data.user_token);
+    if (data?.user_token) setUserToken(data.user_token, data);
     if (data?.user?.id != null) setActiveUserId(data.user.id);
     return data;
   },
@@ -909,7 +977,22 @@ const _rawApi = {
       clearUserToken();
     }
   },
-  getMe: () => apiFetch('/api/users/me'),
+  // Also refreshes what we know about the account's library access: the media
+  // token (sessions from before it existed pick one up here) and the hidden
+  // libraries. When those changed, cached responses are out of date.
+  getMe: async () => {
+    _lastAccessCheck = Date.now();
+    const userToken  = getUserToken();
+    const adminToken = getAdminToken();
+    const me = await apiFetch('/api/users/me');
+    // Signed in or out in the meantime: the answer is about someone else.
+    if (userToken !== getUserToken() || adminToken !== getAdminToken()) return me;
+    if (me?.media_token) {
+      storeMediaToken(userToken ? MEDIA_TOKEN_KEY : ADMIN_MEDIA_TOKEN_KEY, me.media_token);
+    }
+    if (setHiddenLibraries(me?.hidden_library_ids)) clearPerUserSwCaches();
+    return me;
+  },
   userExists: (username) =>
     apiFetch(`/api/users/exists?${new URLSearchParams({ username })}`),
   // Change the signed-in user's own password. The server revokes every other
@@ -920,7 +1003,7 @@ const _rawApi = {
       method: 'PUT',
       body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
     });
-    if (data?.user_token) setUserToken(data.user_token);
+    if (data?.user_token) setUserToken(data.user_token, data);
     return data;
   },
   // The caller's own reading-history timeline.
@@ -939,7 +1022,7 @@ const _rawApi = {
       method: 'POST',
       body: JSON.stringify({ password }),
     });
-    if (data?.admin_token) setAdminToken(data.admin_token);
+    if (data?.admin_token) setAdminToken(data.admin_token, data.media_token);
     return data;
   },
   adminLogin: async (password) => {
@@ -947,7 +1030,7 @@ const _rawApi = {
       method: 'POST',
       body: JSON.stringify({ password }),
     });
-    if (data?.admin_token) setAdminToken(data.admin_token);
+    if (data?.admin_token) setAdminToken(data.admin_token, data.media_token);
     return data;
   },
   adminLogout: async () => {
@@ -962,7 +1045,7 @@ const _rawApi = {
       method: 'PUT',
       body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
     });
-    if (data?.admin_token) setAdminToken(data.admin_token);
+    if (data?.admin_token) setAdminToken(data.admin_token, data.media_token);
     return data;
   },
   getSecuritySettings: () => apiFetch('/api/admin/security-settings'),
@@ -1115,12 +1198,9 @@ const _rawApi = {
   // chapter open" setting is on. Other callers (cover thumbnails, the page
   // downloader via buildPageImageUrl) omit it and get the legacy full path.
   pageImageUrl: (pageId, { fast = false } = {}) => {
-    const tok = getClientToken();
-    const params = [];
-    if (tok)  params.push(`t=${encodeURIComponent(tok)}`);
+    const params = mediaParams();
     if (fast) params.push('fast=1');
-    const qs = params.length ? `?${params.join('&')}` : '';
-    return `${getServerUrl()}/api/pages/${pageId}/image${qs}`;
+    return `${getServerUrl()}/api/pages/${pageId}/image${toQuery(params)}`;
   },
   thumbnailUrl,
   getAdminToken,
@@ -1149,8 +1229,7 @@ const _rawApi = {
 // /thumbnails route is now gated by the client-or-admin auth check.
 function thumbnailUrl(filename) {
   if (!filename) return null;
-  const tok = getClientToken();
-  const qs  = tok ? `?t=${encodeURIComponent(tok)}` : '';
+  const qs  = toQuery(mediaParams());
   const m   = String(filename).match(/^(\d+)/);
   if (!m) return `${getServerUrl()}/thumbnails/${filename}${qs}`;
   const shard = (parseInt(m[1], 10) % 256).toString(16).padStart(2, '0');
@@ -1193,9 +1272,7 @@ export function isOfflineNow() {
 // the online pageImageUrl. Exported so downloader.js can call it without
 // having to know about token internals.
 export function buildPageImageUrl(pageId) {
-  const tok = getClientToken();
-  const qs  = tok ? `?t=${encodeURIComponent(tok)}` : '';
-  return `${getServerUrl()}/api/pages/${pageId}/image${qs}`;
+  return `${getServerUrl()}/api/pages/${pageId}/image${toQuery(mediaParams())}`;
 }
 
 // Same idea for thumbnails — downloader.js uses this to grab the cover

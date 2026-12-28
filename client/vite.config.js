@@ -153,7 +153,12 @@ export default defineConfig({
             handler: 'CacheFirst',
             options: {
               cacheName: 'chapter-pages-meta',
+              // The server sends `Vary: X-User-Token` for the browser's HTTP
+              // cache. Here entries stay keyed by URL, and the caches are
+              // dropped on account switch (clearPerUserSwCaches).
+              matchOptions: { ignoreVary: true },
               expiration: {
+                matchOptions: { ignoreVary: true },
                 maxEntries: 1000,
                 maxAgeSeconds: 30 * 24 * 60 * 60, // 30 days
               },
@@ -179,7 +184,9 @@ export default defineConfig({
             handler: 'StaleWhileRevalidate',
             options: {
               cacheName: 'browse-data',
+              matchOptions: { ignoreVary: true },
               expiration: {
+                matchOptions: { ignoreVary: true },
                 maxEntries: 100,
                 maxAgeSeconds: 30 * 24 * 60 * 60, // 30 days
               },
@@ -196,7 +203,9 @@ export default defineConfig({
             options: {
               cacheName: 'api-misc',
               networkTimeoutSeconds: 5,
+              matchOptions: { ignoreVary: true },
               expiration: {
+                matchOptions: { ignoreVary: true },
                 maxEntries: 200,
                 maxAgeSeconds: 7 * 24 * 60 * 60, // 7 days offline fallback
               },

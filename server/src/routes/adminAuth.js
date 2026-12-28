@@ -6,6 +6,7 @@ const adminSession = require('../auth/adminSession');
 const userSession = require('../auth/userSession');
 const loginLockout = require('../auth/loginLockout');
 const rateLimit = require('../auth/rateLimit');
+const { adminMediaToken } = require('../auth/libraryAccess');
 const pinLockout = require('../auth/pinLockout');
 const connectionLog = require('../auth/connectionLog');
 const { requireAdmin, isLanIp, isLanBypassEnabled, isAuthEnabled, extractClientToken, extractAdminToken } = require('../middleware/auth');
@@ -17,6 +18,12 @@ const USERNAME_RE  = /^[a-z0-9_.-]{3,32}$/i;
 const MIN_PASSWORD = 8;
 
 const router = express.Router();
+
+// The media token is for image URLs when browsing without a user login (see
+// auth/libraryAccess.js).
+function adminSessionPayload(db, token) {
+  return { admin_token: token, media_token: adminMediaToken(db) };
+}
 
 const LOGIN_LIMIT_PER_MIN = 10;
 
@@ -121,7 +128,7 @@ router.post('/admin/setup', asyncWrapper(async (req, res) => {
   console.log('[Admin] Initial password set.');
 
   const token = adminSession.createSession();
-  res.json({ data: { admin_token: token } });
+  res.json({ data: adminSessionPayload(db, token) });
 }));
 
 /**
@@ -146,7 +153,7 @@ router.post('/admin/login', asyncWrapper(async (req, res) => {
   }
   const token = adminSession.createSession();
   connectionLog.recordEvent('admin_login_ok', { ...fp });
-  res.json({ data: { admin_token: token } });
+  res.json({ data: adminSessionPayload(db, token) });
 }));
 
 /**
@@ -180,7 +187,7 @@ router.put('/admin/password', requireAdmin, asyncWrapper(async (req, res) => {
   console.log('[Admin] Password changed — all sessions revoked.');
 
   const fresh = adminSession.createSession();
-  res.json({ data: { admin_token: fresh } });
+  res.json({ data: adminSessionPayload(db, fresh) });
 }));
 
 /**
@@ -796,6 +803,71 @@ router.delete('/admin/clients/:id', requireAdmin, asyncWrapper(async (req, res) 
   if (changes === 0) return res.status(404).json({ error: 'Client not found' });
   console.log(`[Admin] Revoked paired client id=${id}`);
   res.json({ data: { revoked: id } });
+}));
+
+// ── Library access (admin management) ───────────────────────────────────────
+// Which accounts may see a library that has "Require Elevated Access" on. The
+// flag itself is set with PATCH /api/libraries/:id.
+
+// GET /api/admin/libraries — every library with its manga count, whatever the
+// signed-in account can access. GET /api/libraries is the per-account view.
+router.get('/admin/libraries', requireAdmin, asyncWrapper(async (req, res) => {
+  const rows = getDb().prepare(`
+    SELECT l.*, COUNT(m.id) AS manga_count
+    FROM libraries l
+    LEFT JOIN manga m ON m.library_id = l.id
+    GROUP BY l.id
+    ORDER BY l.name ASC
+  `).all();
+  res.json({ data: rows });
+}));
+
+// GET /api/admin/libraries/:id/access — every account and whether it has access.
+// `always` marks accounts that need no grant (admins and the primary account).
+router.get('/admin/libraries/:id/access', requireAdmin, asyncWrapper(async (req, res) => {
+  const db = getDb();
+  const libraryId = db.prepare('SELECT id FROM libraries WHERE id = ?').pluck().get(req.params.id);
+  if (!libraryId) return res.status(404).json({ error: 'Library not found' });
+  const rows = db.prepare(`
+    SELECT u.id, u.username, u.display_name, u.disabled,
+           (u.is_admin = 1 OR u.id = ?) AS always,
+           (a.user_id IS NOT NULL)      AS granted
+    FROM users u
+    LEFT JOIN library_access a ON a.user_id = u.id AND a.library_id = ?
+    ORDER BY always DESC, u.username COLLATE NOCASE ASC
+  `).all(DEFAULT_USER_ID, libraryId);
+  res.json({
+    data: rows.map(r => ({
+      ...r, disabled: !!r.disabled, always: !!r.always, granted: !!(r.always || r.granted),
+    })),
+  });
+}));
+
+// PUT /api/admin/libraries/:id/access/:userId — body { granted: boolean }.
+// Takes effect on the account's next request.
+router.put('/admin/libraries/:id/access/:userId', requireAdmin, asyncWrapper(async (req, res) => {
+  const db = getDb();
+  const library = db.prepare('SELECT id, name FROM libraries WHERE id = ?').get(req.params.id);
+  if (!library) return res.status(404).json({ error: 'Library not found' });
+  const user = db.prepare('SELECT id, username, is_admin FROM users WHERE id = ?').get(req.params.userId);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  const granted = req.body?.granted;
+  if (typeof granted !== 'boolean') return res.status(400).json({ error: 'granted must be true or false' });
+  if (user.is_admin || user.id === DEFAULT_USER_ID) {
+    return res.status(400).json({ error: 'Admin accounts always have access to every library.' });
+  }
+
+  if (granted) {
+    db.prepare('INSERT OR IGNORE INTO library_access (user_id, library_id) VALUES (?, ?)').run(user.id, library.id);
+  } else {
+    db.prepare('DELETE FROM library_access WHERE user_id = ? AND library_id = ?').run(user.id, library.id);
+  }
+  connectionLog.recordEvent('admin_action', {
+    ...connectionLog.fingerprint(req),
+    username: user.username,
+    detail: `${granted ? 'granted' : 'revoked'} access to library "${library.name}"`,
+  });
+  res.json({ data: { user_id: user.id, library_id: library.id, granted } });
 }));
 
 // ── User accounts (admin management) ────────────────────────────────────────

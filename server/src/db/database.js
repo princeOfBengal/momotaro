@@ -192,6 +192,8 @@ function migrate(db) {
   // Column-level migrations — safe to run on every startup
   addColumnIfMissing(db, 'libraries', 'show_in_all', 'INTEGER NOT NULL DEFAULT 1');
   addColumnIfMissing(db, 'libraries', 'last_scan_mtime_ms', 'REAL');
+  // 1 = visible only to admin accounts and the accounts in `library_access`.
+  addColumnIfMissing(db, 'libraries', 'requires_elevated_access', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'chapters',  'volume',      'REAL');
   addColumnIfMissing(db, 'chapters',  'number_end',  'REAL');
   addColumnIfMissing(db, 'chapters',  'volume_end',  'REAL');
@@ -410,6 +412,17 @@ function createUserTables(db) {
       updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
       PRIMARY KEY (user_id, key)
     ) WITHOUT ROWID;
+
+    -- Accounts allowed into a library that has requires_elevated_access = 1.
+    -- Rows are kept while the flag is off, so turning it back on restores the
+    -- same grants. Admin accounts have access without a row.
+    CREATE TABLE IF NOT EXISTS library_access (
+      user_id    INTEGER NOT NULL REFERENCES users(id)     ON DELETE CASCADE,
+      library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+      granted_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      PRIMARY KEY (user_id, library_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_library_access_library ON library_access(library_id);
   `);
 }
 

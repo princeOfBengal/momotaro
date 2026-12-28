@@ -97,7 +97,15 @@ router.get('/admin/export-config', asyncWrapper(async (req, res) => {
   })).filter(s => s.username);
 
   const libraries = db.prepare(`
-    SELECT name, path, show_in_all FROM libraries
+    SELECT name, path, show_in_all, requires_elevated_access FROM libraries
+  `).all();
+
+  // Accounts granted access to restricted libraries, by (username, path).
+  const libraryAccess = db.prepare(`
+    SELECT u.username, l.path AS library_path, a.granted_at
+    FROM library_access a
+    JOIN users u     ON u.id = a.user_id
+    JOIN libraries l ON l.id = a.library_id
   `).all();
 
   const mangaRows = db.prepare(`
@@ -231,6 +239,7 @@ router.get('/admin/export-config', asyncWrapper(async (req, res) => {
     users,
     user_anilist_sessions: userAnilistSessions,
     libraries,
+    library_access:        libraryAccess,
     manga_metadata:        mangaMetadata,
     reading_lists:         readingLists,
     progress,
@@ -263,7 +272,7 @@ router.post('/admin/import-config', asyncWrapper(async (req, res) => {
   const db = getDb();
   const warnings = [];
   let counts = {
-    settings: 0, users: 0, anilist_sessions: 0, libraries: 0, manga_metadata: 0,
+    settings: 0, users: 0, anilist_sessions: 0, libraries: 0, library_access: 0, manga_metadata: 0,
     reading_lists: 0, reading_list_manga: 0, progress: 0, reading_history: 0, art_gallery: 0,
   };
 
@@ -358,16 +367,42 @@ router.post('/admin/import-config', asyncWrapper(async (req, res) => {
     // Upsert by path so user-edited paths on disk are not clobbered silently.
     if (Array.isArray(payload.libraries)) {
       const upsert = db.prepare(`
-        INSERT INTO libraries (name, path, show_in_all)
-        VALUES (?, ?, ?)
+        INSERT INTO libraries (name, path, show_in_all, requires_elevated_access)
+        VALUES (@name, @path, @showInAll, COALESCE(@elevated, 0))
         ON CONFLICT(path) DO UPDATE SET
           name        = excluded.name,
-          show_in_all = excluded.show_in_all
+          show_in_all = excluded.show_in_all,
+          requires_elevated_access = COALESCE(@elevated, requires_elevated_access)
       `);
       for (const l of payload.libraries) {
         if (!l?.name || !l?.path) continue;
-        upsert.run(l.name, l.path, l.show_in_all ?? 1);
+        upsert.run({
+          name: l.name,
+          path: l.path,
+          showInAll: l.show_in_all ?? 1,
+          // Older backups don't have the flag; leave the current one alone.
+          elevated: l.requires_elevated_access == null ? null : (l.requires_elevated_access ? 1 : 0),
+        });
         counts.libraries++;
+      }
+    }
+
+    // ── Library access ──────────────────────────────────────────────────────
+    // Only for accounts that exist here. Unlike reading data, an unmatched
+    // username must not fold onto another account.
+    if (Array.isArray(payload.library_access)) {
+      const ins = db.prepare(`
+        INSERT OR IGNORE INTO library_access (user_id, library_id, granted_at)
+        SELECT ?, id, ? FROM libraries WHERE path = ?
+      `);
+      for (const a of payload.library_access) {
+        const userId = a?.username && userIdByName.get(String(a.username).toLowerCase());
+        if (!userId) {
+          if (a?.username) warnings.push(`library_access: no account named ${a.username}`);
+          continue;
+        }
+        const grantedAt = Number.isFinite(a.granted_at) ? a.granted_at : Math.floor(Date.now() / 1000);
+        counts.library_access += ins.run(userId, grantedAt, a.library_path ?? null).changes;
       }
     }
 

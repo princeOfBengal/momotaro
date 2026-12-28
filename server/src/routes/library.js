@@ -11,6 +11,9 @@ const { addLibraryWatch, removeLibraryWatch } = require('../watcher');
 const { asyncWrapper } = require('../middleware/asyncWrapper');
 const { requireAdmin } = require('../middleware/auth');
 const genresCache = require('../genresCache');
+const {
+  hiddenLibraryIds, visibleLibrarySql, visibleMangaSql, accessKey,
+} = require('../auth/libraryAccess');
 const cbzCache = require('../scanner/cbzCache');
 const { safeJsonParse, csvEscape, formatUnix, readWeightSql, chapterOrderSql, isVolumeSql, expandChapterRange, computeMissingSequence } = require('../utils');
 
@@ -94,13 +97,15 @@ function setListingCache(cache, key, value) {
 
 // ── Library CRUD ────────────────────────────────────────────────────────────
 
-// GET /api/libraries — list all libraries with manga counts
+// GET /api/libraries — the libraries the caller's account can access, with manga
+// counts. Library Management uses GET /api/admin/libraries, which lists them all.
 router.get('/libraries', asyncWrapper(async (req, res) => {
   const db = getDb();
   const libraries = db.prepare(`
     SELECT l.*, COUNT(m.id) as manga_count
     FROM libraries l
     LEFT JOIN manga m ON m.library_id = l.id
+    WHERE 1=1${visibleLibrarySql(hiddenLibraryIds(db, req.user.id), 'l.id')}
     GROUP BY l.id
     ORDER BY l.name ASC
   `).all();
@@ -109,7 +114,7 @@ router.get('/libraries', asyncWrapper(async (req, res) => {
 
 // POST /api/libraries — create a new library
 router.post('/libraries', requireAdmin, asyncWrapper(async (req, res) => {
-  const { name, path: libPath } = req.body;
+  const { name, path: libPath, requires_elevated_access } = req.body;
   if (!name || !name.trim()) return res.status(400).json({ error: 'name is required' });
   if (!libPath || !libPath.trim()) return res.status(400).json({ error: 'path is required' });
 
@@ -118,8 +123,8 @@ router.post('/libraries', requireAdmin, asyncWrapper(async (req, res) => {
   const existing = db.prepare('SELECT id FROM libraries WHERE path = ?').get(libPath.trim());
   if (existing) return res.status(409).json({ error: 'A library with this path already exists' });
 
-  const result = db.prepare('INSERT INTO libraries (name, path) VALUES (?, ?)')
-    .run(name.trim(), libPath.trim());
+  const result = db.prepare('INSERT INTO libraries (name, path, requires_elevated_access) VALUES (?, ?, ?)')
+    .run(name.trim(), libPath.trim(), requires_elevated_access ? 1 : 0);
 
   const library = db.prepare('SELECT * FROM libraries WHERE id = ?').get(result.lastInsertRowid);
 
@@ -131,34 +136,20 @@ router.post('/libraries', requireAdmin, asyncWrapper(async (req, res) => {
   res.status(201).json({ data: { ...library, manga_count: 0 } });
 }));
 
-// PATCH /api/libraries/:id — update name and/or path, or toggle show_in_all
+// PATCH /api/libraries/:id — update name and/or path, and/or toggle show_in_all /
+// requires_elevated_access
 router.patch('/libraries/:id', requireAdmin, asyncWrapper(async (req, res) => {
   const db = getDb();
   const library = db.prepare('SELECT * FROM libraries WHERE id = ?').get(req.params.id);
   if (!library) return res.status(404).json({ error: 'Library not found' });
 
-  const { name, path: newPath, show_in_all } = req.body;
+  const { name, path: newPath, show_in_all, requires_elevated_access } = req.body;
 
-  // Allow toggling show_in_all independently (no name required)
-  if (show_in_all !== undefined && !name && !newPath) {
-    db.prepare('UPDATE libraries SET show_in_all = ? WHERE id = ?')
-      .run(show_in_all ? 1 : 0, library.id);
-    // /api/home and /api/stats both scope to libraries with show_in_all = 1
-    // in All Libraries mode; drop their caches so the toggle is visible
-    // immediately instead of after the next TTL expiry. The similar-manga
-    // pool is scoped the same way, so drop it too.
-    _homeCache.clear();
-    _statsCache.clear();
-    _similarCache.clear();
-    const updated = db.prepare(`
-      SELECT l.*, COUNT(m.id) as manga_count
-      FROM libraries l LEFT JOIN manga m ON m.library_id = l.id
-      WHERE l.id = ? GROUP BY l.id
-    `).get(library.id);
-    return res.json({ data: updated });
-  }
+  const togglesSent = show_in_all !== undefined || requires_elevated_access !== undefined;
+  // The toggles can be flipped on their own (no name required)
+  const togglesOnly = togglesSent && !name && !newPath;
 
-  if (!name || !name.trim()) return res.status(400).json({ error: 'name is required' });
+  if (!togglesOnly && (!name || !name.trim())) return res.status(400).json({ error: 'name is required' });
 
   const pathChanged = newPath && newPath.trim() && newPath.trim() !== library.path;
 
@@ -166,6 +157,35 @@ router.patch('/libraries/:id', requireAdmin, asyncWrapper(async (req, res) => {
     const conflict = db.prepare('SELECT id FROM libraries WHERE path = ? AND id != ?')
       .get(newPath.trim(), library.id);
     if (conflict) return res.status(409).json({ error: 'Another library already uses this path' });
+  }
+
+  if (togglesSent) {
+    if (show_in_all !== undefined) {
+      db.prepare('UPDATE libraries SET show_in_all = ? WHERE id = ?')
+        .run(show_in_all ? 1 : 0, library.id);
+    }
+    // Nothing to flush for this one: every cache key includes the caller's
+    // hidden libraries.
+    if (requires_elevated_access !== undefined) {
+      db.prepare('UPDATE libraries SET requires_elevated_access = ? WHERE id = ?')
+        .run(requires_elevated_access ? 1 : 0, library.id);
+    }
+    // /api/home and /api/stats both scope to libraries with show_in_all = 1
+    // in All Libraries mode; drop their caches so the toggle is visible
+    // immediately instead of after the next TTL expiry. The similar-manga
+    // pool is scoped the same way, so drop it too.
+    _homeCache.clear();
+    _statsCache.clear();
+    _similarCache.clear();
+  }
+
+  if (togglesOnly) {
+    const updated = db.prepare(`
+      SELECT l.*, COUNT(m.id) as manga_count
+      FROM libraries l LEFT JOIN manga m ON m.library_id = l.id
+      WHERE l.id = ? GROUP BY l.id
+    `).get(library.id);
+    return res.json({ data: updated });
   }
 
   const finalPath = pathChanged ? newPath.trim() : library.path;
@@ -261,7 +281,7 @@ router.get('/reading-lists.csv', asyncWrapper(async (req, res) => {
     JOIN reading_list_manga rlm ON rlm.list_id = rl.id
     JOIN manga m                ON m.id = rlm.manga_id
     LEFT JOIN libraries l       ON l.id = m.library_id
-    WHERE rl.user_id = ?
+    WHERE rl.user_id = ?${visibleLibrarySql(hiddenLibraryIds(db, userId))}
     ORDER BY rl.is_default DESC, rl.name ASC, m.title COLLATE NOCASE ASC
   `).all(userId);
 
@@ -293,7 +313,8 @@ router.get('/reading-lists', asyncWrapper(async (req, res) => {
   const lists = db.prepare(`
     SELECT rl.*, COUNT(rlm.manga_id) as manga_count
     FROM reading_lists rl
-    LEFT JOIN reading_list_manga rlm ON rlm.list_id = rl.id
+    LEFT JOIN reading_list_manga rlm
+           ON rlm.list_id = rl.id${visibleMangaSql(hiddenLibraryIds(db, userId), 'rlm.manga_id')}
     WHERE rl.user_id = ?
     GROUP BY rl.id
     ORDER BY rl.is_default DESC, rl.name ASC
@@ -352,14 +373,15 @@ router.get('/reading-lists/:id/manga', asyncWrapper(async (req, res) => {
     res.set('Cache-Control', 'private, max-age=15, stale-while-revalidate=60');
   }
 
-  const cacheKey = `list:${list.id}|s:${search || ''}|o:${sort}`;
+  const hidden = hiddenLibraryIds(db, userId);
+  const cacheKey = `list:${list.id}|s:${search || ''}|o:${sort}|${accessKey(hidden)}`;
   const cached = getListingCache(_readingListMangaCache, cacheKey);
   if (cached) return res.json({ data: cached });
 
   let query = `
     SELECT ${LIBRARY_LIST_COLUMNS} FROM manga m
     INNER JOIN reading_list_manga rlm ON rlm.manga_id = m.id AND rlm.list_id = ?
-    WHERE 1=1
+    WHERE 1=1${visibleLibrarySql(hidden)}
   `;
   const params = [list.id];
 
@@ -395,7 +417,9 @@ router.post('/reading-lists/:id/manga', asyncWrapper(async (req, res) => {
   const { manga_id } = req.body;
   if (!manga_id) return res.status(400).json({ error: 'manga_id is required' });
 
-  const manga = db.prepare('SELECT id FROM manga WHERE id = ?').get(manga_id);
+  const manga = db.prepare(
+    `SELECT id FROM manga m WHERE id = ?${visibleLibrarySql(hiddenLibraryIds(db, userId))}`
+  ).get(manga_id);
   if (!manga) return res.status(404).json({ error: 'Manga not found' });
 
   db.prepare('INSERT OR IGNORE INTO reading_list_manga (list_id, manga_id) VALUES (?, ?)').run(list.id, manga_id);
@@ -583,6 +607,8 @@ router.get('/library', asyncWrapper(async (req, res) => {
     res.set('Cache-Control', 'private, max-age=15, stale-while-revalidate=60');
   }
 
+  const hidden = hiddenLibraryIds(db, req.user.id);
+
   // In-process cache: keyed by every parameter that affects the result. 30 s
   // TTL matches /api/home / /api/stats — scans surface within that window.
   // Deep cursor pages bypass the in-process cache entirely: they are keyset
@@ -598,13 +624,14 @@ router.get('/library', asyncWrapper(async (req, res) => {
     `lib:${library_id || ''}`,
     `lim:${limit == null ? '' : limit}`,
     `sk:${seek || ''}`,
+    accessKey(hidden),
   ].join('|');
   if (cacheable) {
     const cached = getListingCache(_libraryCache, cacheKey);
     if (cached) return res.json(cached);
   }
 
-  let query = `SELECT ${LIBRARY_LIST_COLUMNS} FROM manga m LEFT JOIN libraries l ON l.id = m.library_id WHERE 1=1`;
+  let query = `SELECT ${LIBRARY_LIST_COLUMNS} FROM manga m LEFT JOIN libraries l ON l.id = m.library_id WHERE 1=1${visibleLibrarySql(hidden)}`;
   const params = [];
 
   {
@@ -708,7 +735,8 @@ router.get('/library/letters', asyncWrapper(async (req, res) => {
   const { library_id } = req.query;
 
   res.set('Cache-Control', 'private, max-age=15, stale-while-revalidate=60');
-  const cacheKey = `letters:lib:${library_id || ''}`;
+  const hidden = hiddenLibraryIds(db, req.user.id);
+  const cacheKey = `letters:lib:${library_id || ''}|${accessKey(hidden)}`;
   const cached = getListingCache(_libraryCache, cacheKey);
   if (cached) return res.json(cached);
 
@@ -722,7 +750,7 @@ router.get('/library/letters', asyncWrapper(async (req, res) => {
       ELSE '#'
     END AS bucket
     FROM manga m LEFT JOIN libraries l ON l.id = m.library_id
-    WHERE 1=1`;
+    WHERE 1=1${visibleLibrarySql(hidden)}`;
   const params = [];
   if (library_id) {
     query += ' AND m.library_id = ?';
@@ -780,7 +808,7 @@ router.get('/manga/:id', asyncWrapper(async (req, res) => {
 // fires when the section nears the viewport, not on every detail-page open.
 const SIMILAR_TTL_MS = 60 * 1000;
 const SIMILAR_CACHE_MAX = 100;
-const _similarCache = new Map(); // `${id}|${minScore}|${limit}` -> { payload, ts }
+const _similarCache = new Map(); // `${id}|${minScore}|${limit}|${accessKey}` -> { payload, ts }
 
 router.get('/manga/:id/similar', asyncWrapper(async (req, res) => {
   res.set('Cache-Control', 'private, max-age=30, stale-while-revalidate=300');
@@ -798,7 +826,8 @@ router.get('/manga/:id/similar', asyncWrapper(async (req, res) => {
   // pool-then-client-shuffle split Home's Discover ribbon uses.
   const limit = clampInt(req.query.limit, 60, 1, 100);
 
-  const cacheKey = `${id}|${minScore}|${limit}`;
+  const hidden = hiddenLibraryIds(db, req.user.id);
+  const cacheKey = `${id}|${minScore}|${limit}|${accessKey(hidden)}`;
   const cached = _similarCache.get(cacheKey);
   if (cached && (Date.now() - cached.ts) < SIMILAR_TTL_MS) {
     // Refresh recency for true LRU: a Map keeps a key's original insertion
@@ -845,7 +874,7 @@ router.get('/manga/:id/similar', asyncWrapper(async (req, res) => {
     JOIN   manga_genres g ON g.manga_id = m.id
     LEFT JOIN libraries l ON l.id = m.library_id
     WHERE  m.id != ?
-      AND (m.library_id IS NULL OR l.show_in_all = 1)
+      AND (m.library_id IS NULL OR l.show_in_all = 1)${visibleLibrarySql(hidden)}
       AND g.genre IN (${placeholders}) COLLATE NOCASE
       AND m.score >= ?
     GROUP BY m.id
@@ -1012,7 +1041,15 @@ router.post('/scan', requireAdmin, asyncWrapper(async (req, res) => {
 
 // GET /api/scan/status — current scan progress
 router.get('/scan/status', asyncWrapper(async (req, res) => {
-  res.json({ data: getScanStatus() });
+  const status = getScanStatus();
+  const hidden = hiddenLibraryIds(getDb(), req.user.id);
+  if (hidden.includes(status.currentLibrary?.id)) {
+    status.currentLibrary = null;
+    status.currentMangaName = null;
+  }
+  // The message can name a folder, and doesn't say which library it came from.
+  if (hidden.length > 0 && status.lastError) status.lastError = 'Scan failed';
+  res.json({ data: status });
 }));
 
 // POST /api/manga/:id/scan — re-scan only this manga's folder.
@@ -1160,7 +1197,7 @@ async function computeFolderSize(rootPath) {
 // browser usually paints from disk without ever touching the server.
 router.get('/genres', asyncWrapper(async (req, res) => {
   res.set('Cache-Control', 'private, max-age=300, stale-while-revalidate=600');
-  res.json({ data: genresCache.getPayload() });
+  res.json({ data: genresCache.getPayload(hiddenLibraryIds(getDb(), req.user.id)) });
 }));
 
 // SUM of chapter-equivalents over a progress row's completed chapters that still
@@ -1240,9 +1277,9 @@ function existingCompletedCountSql(pAlias) {
 const _statsCache = new Map(); // key -> { payload, ts }
 const STATS_TTL_MS = 5 * 60 * 1000;
 
-function cacheKey(userId, libraryId) {
+function cacheKey(userId, libraryId, hidden) {
   const lib = libraryId == null ? '__all__' : `lib:${libraryId}`;
-  return `u:${userId}|${lib}`;
+  return `u:${userId}|${lib}|${accessKey(hidden)}`;
 }
 
 // GET /api/stats  —  optional ?library_id=N scopes every aggregate to one
@@ -1251,6 +1288,8 @@ router.get('/stats', asyncWrapper(async (req, res) => {
   const db = getDb();
   const userId = req.user.id;
 
+  const hidden = hiddenLibraryIds(db, userId);
+
   let libraryId = null;
   if (req.query.library_id !== undefined && req.query.library_id !== '') {
     const parsed = parseInt(req.query.library_id, 10);
@@ -1258,11 +1297,11 @@ router.get('/stats', asyncWrapper(async (req, res) => {
       return res.status(400).json({ error: 'library_id must be a positive integer' });
     }
     const exists = db.prepare('SELECT 1 FROM libraries WHERE id = ?').pluck().get(parsed);
-    if (!exists) return res.status(404).json({ error: 'Library not found' });
+    if (!exists || hidden.includes(parsed)) return res.status(404).json({ error: 'Library not found' });
     libraryId = parsed;
   }
 
-  const key = cacheKey(userId, libraryId);
+  const key = cacheKey(userId, libraryId, hidden);
   const cached = _statsCache.get(key);
   const now = Date.now();
   if (cached && (now - cached.ts) < STATS_TTL_MS) {
@@ -1279,7 +1318,7 @@ router.get('/stats', asyncWrapper(async (req, res) => {
     ? 'LEFT JOIN libraries l ON l.id = m.library_id'
     : '';
   const libFilter = libraryId == null
-    ? '(m.library_id IS NULL OR l.show_in_all = 1)'
+    ? `(m.library_id IS NULL OR l.show_in_all = 1)${visibleLibrarySql(hidden)}`
     : 'm.library_id = ?';
   const libParams = libraryId == null ? [] : [libraryId];
 
@@ -1548,8 +1587,11 @@ function parseHomeParams(query) {
 // clients with different Discover filters from colliding either. The key
 // ordering is fixed here (not the caller's object order) so the handler and the
 // warmer always produce a byte-identical key for the same params.
-function homeCacheKey(userId, p) {
+//
+// `hidden` is the user's hiddenLibraryIds(), so a change of access is a new key.
+function homeCacheKey(userId, p, hidden) {
   return `u:${userId}|` + sha1Short(JSON.stringify({
+    hidden,
     minScore: p.minScore,
     discoverMinScore: p.discoverMinScore,
     discoverExcludedGenres: p.discoverExcludedGenres,
@@ -1583,7 +1625,9 @@ function recordHomeActivity(userId, params) {
 // Build the full Home payload for a user. Pure read side — no req/res, so both
 // the request handler and the warmer call it. All queries are synchronous
 // (better-sqlite3), so this returns the payload directly.
-function buildHomePayload(db, userId, p) {
+function buildHomePayload(db, userId, p, hidden) {
+  const visible = `(m.library_id IS NULL OR l.show_in_all = 1)${visibleLibrarySql(hidden)}`;
+
   // ── Continue Reading ─────────────────────────────────────────────────────
   // Manga the user has opened, most-recent first. Joined to chapters so the
   // UI can show the label of the current chapter without a follow-up fetch.
@@ -1601,7 +1645,7 @@ function buildHomePayload(db, userId, p) {
     LEFT JOIN libraries l ON l.id = m.library_id
     LEFT JOIN chapters c  ON c.id = p.current_chapter_id
     WHERE p.user_id = ?
-      AND (m.library_id IS NULL OR l.show_in_all = 1)
+      AND ${visible}
     ORDER BY p.last_read_at DESC
     LIMIT ?
   `).all(userId, p.limContinue);
@@ -1645,7 +1689,7 @@ function buildHomePayload(db, userId, p) {
     favoriteGenres = computeFavoriteGenres(db, {
       userId,
       libJoin:   'LEFT JOIN libraries l ON l.id = m.library_id',
-      libFilter: '(m.library_id IS NULL OR l.show_in_all = 1)',
+      libFilter: visible,
       libParams: [],
       limit:     8,
     }).map(r => r.genre);
@@ -1723,7 +1767,7 @@ function buildHomePayload(db, userId, p) {
       JOIN manga_genres g ON g.manga_id = m.id
       LEFT JOIN libraries l ON l.id = m.library_id
       LEFT JOIN progress p  ON p.manga_id = m.id AND p.user_id = ?
-      WHERE (m.library_id IS NULL OR l.show_in_all = 1)
+      WHERE ${visible}
         AND (p.manga_id IS NULL
              OR p.completed_chapters IS NULL
              OR p.completed_chapters = '[]')
@@ -1754,7 +1798,7 @@ function buildHomePayload(db, userId, p) {
     JOIN chapters c ON c.id = ag.chapter_id
     JOIN pages pg   ON pg.id = ag.page_id
     LEFT JOIN libraries l ON l.id = m.library_id
-    WHERE (m.library_id IS NULL OR l.show_in_all = 1)
+    WHERE ${visible}
     ORDER BY ag.created_at DESC
     LIMIT ?
   `).all(p.limGallery);
@@ -1792,7 +1836,7 @@ function buildHomePayload(db, userId, p) {
     FROM manga m
     JOIN manga_genres g ON g.manga_id = m.id
     LEFT JOIN libraries l ON l.id = m.library_id
-    WHERE (m.library_id IS NULL OR l.show_in_all = 1)
+    WHERE ${visible}
       AND g.genre = ? COLLATE NOCASE
       AND m.score IS NOT NULL
       AND m.score >= ?
@@ -1819,7 +1863,7 @@ function buildHomePayload(db, userId, p) {
     SELECT m.id, m.title, m.cover_image, m.cover_updated_at, m.score, m.created_at
     FROM manga m
     LEFT JOIN libraries l ON l.id = m.library_id
-    WHERE (m.library_id IS NULL OR l.show_in_all = 1)
+    WHERE ${visible}
       AND (? = 0 OR m.created_at >= unixepoch() - ? * 3600)
     ORDER BY m.created_at DESC, m.id DESC
     LIMIT ?
@@ -1839,7 +1883,7 @@ function buildHomePayload(db, userId, p) {
     SELECT m.id, m.title, m.cover_image, m.cover_updated_at, m.score, m.chapters_added_at
     FROM manga m
     LEFT JOIN libraries l ON l.id = m.library_id
-    WHERE (m.library_id IS NULL OR l.show_in_all = 1)
+    WHERE ${visible}
       AND m.chapters_added_at IS NOT NULL
     ORDER BY m.chapters_added_at DESC, m.id DESC
     LIMIT ?
@@ -1896,8 +1940,9 @@ async function warmHome({ maxUsers = 8, windowMs = 7 * 24 * 60 * 60 * 1000 } = {
   for (let i = 0; i < users.length; i++) {
     const [userId, { params }] = users[i];
     try {
-      const payload = buildHomePayload(db, userId, params);
-      _homeCache.set(homeCacheKey(userId, params), { payload, ts: Date.now() });
+      const hidden = hiddenLibraryIds(db, userId);
+      const payload = buildHomePayload(db, userId, params, hidden);
+      _homeCache.set(homeCacheKey(userId, params, hidden), { payload, ts: Date.now() });
       warmed++;
     } catch (err) {
       console.warn(`[Home warm] user ${userId} failed: ${err.message}`);
@@ -1920,8 +1965,9 @@ function warmHomeStartup() {
     const params = parseHomeParams({});
     recordHomeActivity(1, params);
     const db = getDb();
-    const payload = buildHomePayload(db, 1, params);
-    _homeCache.set(homeCacheKey(1, params), { payload, ts: Date.now() });
+    const hidden = hiddenLibraryIds(db, 1);
+    const payload = buildHomePayload(db, 1, params, hidden);
+    _homeCache.set(homeCacheKey(1, params, hidden), { payload, ts: Date.now() });
   } catch (err) {
     console.warn(`[Home warm] startup warm failed: ${err.message}`);
   }
@@ -1940,14 +1986,15 @@ router.get('/home', asyncWrapper(async (req, res) => {
   // replay it (see warmHome). Recorded on every request, hit or miss.
   recordHomeActivity(userId, params);
 
-  const cacheKey = homeCacheKey(userId, params);
+  const db = getDb();
+  const hidden = hiddenLibraryIds(db, userId);
+  const cacheKey = homeCacheKey(userId, params, hidden);
   const cached = _homeCache.get(cacheKey);
   if (cached && (Date.now() - cached.ts) < HOME_TTL_MS) {
     return res.json({ data: cached.payload });
   }
 
-  const db = getDb();
-  const payload = buildHomePayload(db, userId, params);
+  const payload = buildHomePayload(db, userId, params, hidden);
   _homeCache.set(cacheKey, { payload, ts: Date.now() });
 
   res.json({ data: payload });

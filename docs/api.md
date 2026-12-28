@@ -145,9 +145,12 @@ params.
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/libraries` | List all libraries with manga counts |
-| POST | `/api/libraries` | Create library `{ name, path }` |
-| PATCH | `/api/libraries/:id` | Update library `{ name?, path?, show_in_all? }` |
+| GET | `/api/libraries` | List the libraries the calling account can access, with manga counts |
+| GET | `/api/admin/libraries` | List every library (admin) |
+| POST | `/api/libraries` | Create library `{ name, path, requires_elevated_access? }` |
+| PATCH | `/api/libraries/:id` | Update library `{ name?, path?, show_in_all?, requires_elevated_access? }` |
+| GET | `/api/admin/libraries/:id/access` | Every account with `granted` and `always` flags (admin) |
+| PUT | `/api/admin/libraries/:id/access/:userId` | Grant or revoke one account's access: `{ granted: boolean }` (admin) |
 | DELETE | `/api/libraries/:id` | Delete library and all its manga, including their covers and saved metadata. Manga files are kept. |
 | POST | `/api/libraries/:id/scan` | Trigger manual scan of one library |
 | POST | `/api/manga/:id/scan` | Re-scan a single manga directory (used by the watcher path and the Refresh button on MangaDetail) |
@@ -155,6 +158,18 @@ params.
 | GET | `/api/scan/status` | Current scan progress — see *Scan Progress* below |
 | POST | `/api/libraries/:id/export-metadata` | Write `metadata.json` to each manga folder that has third-party metadata |
 | POST | `/api/libraries/:id/reset-metadata` | Bulk Break Linkage across every manga in the library — same per-manga semantics as `POST /api/manga/:id/reset-metadata` (see [Reset Metadata](#reset-metadata)) |
+
+### Restricted Libraries
+
+A library with `requires_elevated_access = 1` (Settings → Library Management → **Require Elevated Access**) is visible only to admin accounts, the primary account (id 1), and the accounts granted access to it. For everyone else its series are left out of every listing, count, and statistic, and anything addressed by id (`/api/manga/:id/…`, `/api/chapters/:id/…`, `/api/pages/:id/…`, `/api/progress/:id`, `/thumbnails/…`) answers `404`. The exception is writing to `/api/progress/:id`, which answers `403` so that the offline outbox keeps the write and retries it. The server applies changes from an account's next request; an open web app drops its cached responses within about a minute of use, or when it is reloaded. Reading progress and list entries are kept while access is off.
+
+- **Access follows the account, not the admin password.** `X-Admin-Token` allows managing libraries, but a general account that has unlocked the admin panel still browses with its own access. An admin session with no user login browses as the primary account.
+- **With `multi_user_enabled = 0`** everyone is the primary account, so the setting has no effect.
+- **Images** are loaded by `<img>`, which can't send `X-User-Token`, so their URLs carry `?u=<media token>`. The token comes back as `media_token` from register, login, password change, `GET /api/users/me`, and the admin setup / login / password routes (an admin session has its own, tied to the admin password). It only works for images, stays the same across logins, and stops working when the password changes or the account is disabled. App versions that predate it can't show images from a restricted library, even to accounts with access.
+- **`hidden_library_ids`** comes with the account's `media_token` and lists the libraries the account can't access. The client filters offline downloads by it, because every account on a device shares them, and sends it as `X-Library-Access`, which the server only uses in `Vary`.
+- **Files already on a device** (offline downloads, cached images) are not deleted when access is revoked. The app stops showing them once it has been online, but the files stay in the download folder.
+
+Implementation: [`middleware/libraryAccess.js`](../server/src/middleware/libraryAccess.js) guards every by-id route ahead of the routers. A new route that *lists* series, or takes an id in its body, has to filter for itself with the helpers in [`auth/libraryAccess.js`](../server/src/auth/libraryAccess.js), and include `accessKey()` in any cache key.
 
 ### Scan Progress
 
@@ -1495,7 +1510,8 @@ Intended for portable backups: export the server's user-facing state as a JSON f
   "exported_at": "2026-04-23T12:00:00.000Z",
   "settings":                 { "anilist_client_id": "...", "...": "..." },
   "device_anilist_sessions":  [ /* rows from device_anilist_sessions */ ],
-  "libraries":                [ { "name": "...", "path": "...", "show_in_all": 1 } ],
+  "libraries":                [ { "name": "...", "path": "...", "show_in_all": 1, "requires_elevated_access": 0 } ],
+  "library_access":           [ { "username": "...", "library_path": "...", "granted_at": 0 } ],
   "manga_metadata":           [ /* per-manga metadata keyed by path */ ],
   "reading_lists":            [ { "name": "...", "is_default": 0, "manga": [{"manga_path": "...", "added_at": 0}] } ],
   "progress":                 [ /* progress rows, with chapter folder names instead of IDs */ ],
@@ -1515,7 +1531,8 @@ Request-body limit is raised to **64 MB** on the server (`express.json({ limit: 
 | --- | --- |
 | `settings` | Upsert by key. Existing keys not in the import payload are left alone. |
 | `device_anilist_sessions` | Replaced wholesale. |
-| `libraries` | Upsert by `path` — name and `show_in_all` refresh, existing path is preserved. |
+| `libraries` | Upsert by `path` — name, `show_in_all`, and `requires_elevated_access` refresh, existing path is preserved. Backups without `requires_elevated_access` leave the current value alone. |
+| `library_access` | Adds the listed grants; existing ones are kept. Usernames with no matching account are skipped with a warning. |
 | `manga_metadata` | UPDATE-only. The import never creates manga rows — the scanner is the authority on what manga exist. If a manga at the given `path` is not in the DB yet, a warning is emitted. Each source's rating is restored and `score` is recomputed as their average. Older backups carry only `score`: it is credited to the displayed source (or the local rating), unless it already matches the ratings in the DB, which are then kept. |
 | `reading_lists` | Non-default lists are wiped and re-inserted; `reading_list_manga` is fully replaced. Built-in lists (Favorites, Want to Read) keep their row but their memberships are re-populated. |
 | `progress` | Upsert by `manga_id`. `current_chapter_folder` / `completed_chapter_folders` are remapped to chapter IDs in the target DB. Missing chapters are dropped silently from `completed_chapters`. |
@@ -1531,6 +1548,7 @@ Request-body limit is raised to **64 MB** on the server (`express.json({ limit: 
     "settings": 8,
     "device_sessions": 1,
     "libraries": 2,
+    "library_access": 1,
     "manga_metadata": 432,
     "reading_lists": 3,
     "reading_list_manga": 58,

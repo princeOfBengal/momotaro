@@ -14,6 +14,7 @@
 
 import { openDB } from 'idb';
 import { countEntries } from '../utils/format.js';
+import { isHiddenSeries } from './hiddenLibraries.js';
 
 export const DB_NAME = 'momotaro-offline';
 export const DB_VERSION = 2;
@@ -155,9 +156,11 @@ export async function getOfflineManga(id) {
   return db.get(STORES.MANGA, Number(id));
 }
 
+// Leaves out series in libraries the signed-in account can't access: another
+// account may have downloaded them.
 export async function listOfflineManga({ sort = 'title', search = '' } = {}) {
   const db = await getOfflineDb();
-  let rows = await db.getAll(STORES.MANGA);
+  let rows = (await db.getAll(STORES.MANGA)).filter(r => !isHiddenSeries(r));
 
   const q = search.trim().toLowerCase();
   if (q) {

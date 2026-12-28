@@ -6,7 +6,10 @@ const userSession = require('../auth/userSession');
 const loginLockout = require('../auth/loginLockout');
 const rateLimit = require('../auth/rateLimit');
 const connectionLog = require('../auth/connectionLog');
-const { requireUser, extractUserToken, allowRegistration } = require('../middleware/userAuth');
+const adminSession = require('../auth/adminSession');
+const { accessInfo, adminMediaToken } = require('../auth/libraryAccess');
+const { extractAdminToken } = require('../middleware/auth');
+const { requireUser, extractUserToken, allowRegistration, DEFAULT_USER } = require('../middleware/userAuth');
 
 const router = express.Router();
 
@@ -95,7 +98,9 @@ router.post('/users/register', asyncWrapper(async (req, res) => {
   const user = db.prepare('SELECT id, username, display_name, is_admin FROM users WHERE id = ?').get(userId);
 
   connectionLog.recordEvent('user_register', { ...fp, username, paired_client_id: pairedClientId(req) });
-  res.status(201).json({ data: { user_token: token, user: publicUser(user) } });
+  res.status(201).json({
+    data: { user_token: token, ...accessInfo(db, userId), user: publicUser(user) },
+  });
 }));
 
 /**
@@ -143,7 +148,9 @@ router.post('/users/login', asyncWrapper(async (req, res) => {
   const token = userSession.create(user.id, pairedClientId(req), req);
 
   connectionLog.recordEvent('user_login_ok', { ...fp, username: user.username, paired_client_id: pairedClientId(req) });
-  res.json({ data: { user_token: token, user: publicUser(user) } });
+  res.json({
+    data: { user_token: token, ...accessInfo(db, user.id), user: publicUser(user) },
+  });
 }));
 
 /**
@@ -184,17 +191,26 @@ router.put('/users/me/password', requireUser, asyncWrapper(async (req, res) => {
     ...connectionLog.fingerprint(req),
     username: req.user.username,
   });
-  res.json({ data: { user_token: token } });
+  res.json({ data: { user_token: token, ...accessInfo(db, req.user.id) } });
 }));
 
 /**
- * GET /api/users/me — the active account.
+ * GET /api/users/me — the active account, plus its library access: the media
+ * token for image URLs (`?u=`) and the libraries hidden from it (see
+ * auth/libraryAccess.js).
  */
 router.get('/users/me', requireUser, asyncWrapper(async (req, res) => {
   const db = getDb();
   const u = db.prepare('SELECT id, username, display_name, is_admin FROM users WHERE id = ?').get(req.user.id);
   if (!u) return res.status(404).json({ error: 'User not found' });
-  res.json({ data: publicUser(u) });
+  const info = accessInfo(db, u.id);
+  if (req.user === DEFAULT_USER) {
+    // Not a login: an admin session, or accounts are turned off. The latter lets
+    // anyone in, so it must not hand out the primary account's own token.
+    const adminToken = extractAdminToken(req);
+    info.media_token = adminToken && adminSession.validateSession(adminToken) ? adminMediaToken(db) : null;
+  }
+  res.json({ data: { ...publicUser(u), ...info } });
 }));
 
 /**

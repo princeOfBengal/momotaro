@@ -5,6 +5,7 @@ const sharp = require('sharp');
 const config = require('../config');
 const { getDb } = require('../db/database');
 const { asyncWrapper } = require('../middleware/asyncWrapper');
+const { hiddenLibraryIds, visibleMangaSql } = require('../auth/libraryAccess');
 const { naturalSort } = require('../utils');
 const cbzCache = require('../scanner/cbzCache');
 
@@ -394,7 +395,11 @@ router.post('/pages/dims', asyncWrapper(async (req, res) => {
   const db = getDb();
   const upd = db.prepare(
     'UPDATE pages SET width = ?, height = ? ' +
-    'WHERE id = ? AND (width IS NULL OR height IS NULL)'
+    'WHERE id = ? AND (width IS NULL OR height IS NULL)' +
+    visibleMangaSql(
+      hiddenLibraryIds(db, req.user?.id),
+      '(SELECT manga_id FROM chapters WHERE id = pages.chapter_id)'
+    )
   );
 
   let updated = 0;

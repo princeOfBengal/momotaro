@@ -3,6 +3,7 @@ const { getDb } = require('../db/database');
 const { asyncWrapper } = require('../middleware/asyncWrapper');
 const { saveMediaListEntry } = require('../metadata/anilist');
 const { getUserAniList } = require('./settings');
+const { hiddenLibraryIds, visibleLibrarySql } = require('../auth/libraryAccess');
 const { safeJsonParse, csvEscape, formatUnix, chapterOrderSql, isVolumeSql } = require('../utils');
 
 const router = express.Router();
@@ -203,7 +204,7 @@ router.get('/history', asyncWrapper(async (req, res) => {
     FROM reading_history h
     LEFT JOIN manga m    ON m.id = h.manga_id
     LEFT JOIN chapters c ON c.id = h.chapter_id
-    WHERE h.user_id = ?
+    WHERE h.user_id = ?${visibleLibrarySql(hiddenLibraryIds(db, userId))}
     ORDER BY h.read_at DESC, h.id DESC
     ${wantCsv ? '' : 'LIMIT ?'}
   `).all(...(wantCsv ? [userId] : [userId, limit]));

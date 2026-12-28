@@ -38,6 +38,7 @@ const networkRoutes = require('./routes/network');
 const appVersionRoutes = require('./routes/appVersion');
 const { requireClientOrAdmin, requireAdmin, enforceLanOnlyMode } = require('./middleware/auth');
 const { resolveUser, requireUser } = require('./middleware/userAuth');
+const { enforceLibraryAccess, enforceThumbnailAccess } = require('./middleware/libraryAccess');
 const { requestLogger } = require('./middleware/requestLogger');
 const upnp = require('./network/upnp');
 
@@ -100,7 +101,10 @@ fs.mkdirSync(config.THUMBNAIL_DIR, { recursive: true });
 // Out-of-band edits (someone hand-replacing a .webp on disk) won't surface
 // until the next cover-write bumps the version — same contract the service
 // worker's CacheFirst rule already imposes.
-app.use('/thumbnails', requireClientOrAdmin, express.static(config.THUMBNAIL_DIR, {
+//
+// Covers in restricted libraries are also checked against the account named by
+// the URL's `?u=` media token (see [middleware/libraryAccess.js]).
+app.use('/thumbnails', requireClientOrAdmin, resolveUser, enforceThumbnailAccess, express.static(config.THUMBNAIL_DIR, {
   setHeaders(res) {
     res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
   },
@@ -155,6 +159,10 @@ app.use('/api', networkRoutes);
 // real account exists yet) it resolves to the default user, preserving today's
 // single-user behaviour.
 app.use('/api', resolveUser);
+
+// Hides everything in a library with "Require Elevated Access" on from accounts
+// that haven't been granted it. Must stay ahead of every router below.
+app.use('/api', enforceLibraryAccess);
 
 // ── Mount ordering matters here. ───────────────────────────────────────────
 // Express runs the mount-line middleware (`requireUser` / `requireAdmin`) for

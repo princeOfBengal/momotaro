@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../api/client';
 import { appAlert, appConfirm } from '../../dialog/dialogService';
+import LibraryAccessControl from '../../components/LibraryAccessControl';
 import { useAdminTaskButton } from '../../hooks/useAdminTaskButton';
 import { useMountedRef } from '../../hooks/useMountedRef';
 import '../Settings.css';
@@ -105,7 +106,7 @@ export default function LibrariesSection() {
   const mounted = useMountedRef();
 
   useEffect(() => {
-    api.getLibraries().then(data => setLibraries(data)).catch(() => setLibraries([]));
+    api.adminListLibraries().then(data => setLibraries(data)).catch(() => setLibraries([]));
   }, []);
 
   async function handleAdd(name, path) {
@@ -164,7 +165,7 @@ export default function LibrariesSection() {
       await api.scanLibrary(lib.id);
       setTimeout(() => {
         if (!mounted.current) return; // left the section before the refetch
-        api.getLibraries().then(data => { if (mounted.current) setLibraries(data); }).catch(() => {});
+        api.adminListLibraries().then(data => { if (mounted.current) setLibraries(data); }).catch(() => {});
         setScanning(s => s === lib.id ? null : s);
       }, 3000);
     } catch (err) {
@@ -234,7 +235,7 @@ export default function LibrariesSection() {
         thumbSentence;
       setResetStatus({ libId: lib.id, message });
       // Manga counts don't change, but let other UI pick up cleared metadata.
-      api.getLibraries().then(data => setLibraries(data)).catch(() => {});
+      api.adminListLibraries().then(data => setLibraries(data)).catch(() => {});
     } catch (err) {
       appAlert('Reset metadata failed: ' + err.message);
     } finally {
@@ -426,6 +427,10 @@ export default function LibrariesSection() {
                       Delete
                     </button>
                   </div>
+                  <LibraryAccessControl
+                    library={lib}
+                    onUpdated={updated => setLibraries(prev => prev.map(l => l.id === updated.id ? updated : l))}
+                  />
                   {bulkStatus?.libId === lib.id && (
                     <p className="lp-bulk-status">{bulkStatus.message}</p>
                   )}

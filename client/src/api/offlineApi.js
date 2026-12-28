@@ -31,6 +31,7 @@ import {
 } from './offlineStorage.js';
 import { isEncryptionEnabled, isUnlocked, maybeDecrypt } from './offlineCrypto.js';
 import { parseChapterDirName } from './downloader.js';
+import { getHiddenLibraries, isHiddenSeries } from './hiddenLibraries.js';
 import { compareChapters } from '../utils/format.js';
 
 export class OfflineUnavailableError extends Error {
@@ -404,7 +405,16 @@ async function rehydrateMangaFromScan(scanned) {
   } catch { /* IDB-write failure is non-fatal — read already succeeded */ }
 }
 
+// Another account on this device may have downloaded a series the signed-in
+// account can't access. To that account it isn't downloaded.
+async function assertAccessible(mangaId) {
+  if (getHiddenLibraries().length === 0) return;
+  const row = await getOfflineManga(mangaId) || await scanMangaFromDiskMemo(mangaId);
+  if (isHiddenSeries(row)) throw new OfflineUnavailableError(`manga ${mangaId} is not downloaded`);
+}
+
 async function getManga(id) {
+  await assertAccessible(id);
   // Fast path: IDB has the manga row.
   const row = await getOfflineManga(id);
   if (row) {
@@ -438,6 +448,7 @@ async function getManga(id) {
 }
 
 async function getChapters(mangaId) {
+  await assertAccessible(mangaId);
   const rows = await listOfflineChaptersForManga(mangaId);
   if (rows.length > 0) return rows.map(chapterRowToApiShape);
 
@@ -449,6 +460,12 @@ async function getChapters(mangaId) {
 }
 
 async function getChapter(id, opts = {}) {
+  const chapter = await findChapter(id, opts);
+  await assertAccessible(chapter.manga_id);
+  return chapter;
+}
+
+async function findChapter(id, opts) {
   // Fast path: IDB hit.
   const hit = await getOfflineChapter(id);
   if (hit) return chapterRowToApiShape(hit);
@@ -529,6 +546,10 @@ async function getPages(chapterId, opts = {}) {
       putOfflinePages(chapterId, rows).catch(() => {});
     }
   }
+
+  // Page paths start with the series' folder, which is its id.
+  const mangaId = chapter?.manga_id ?? parseInt(rows[0]?.local_path, 10);
+  if (mangaId) await assertAccessible(mangaId);
 
   rows.sort((a, b) => a.page_index - b.page_index);
 

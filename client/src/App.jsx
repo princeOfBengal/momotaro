@@ -38,12 +38,11 @@ migrateLegacyRoot();
 //
 // Lazy: Reader (heavy — paged + scroll + controls + edge hints + prefetch),
 // Settings (slim router; each section is a further per-section chunk under
-// pages/settings/, prefetched on sidebar hover), Libraries / EditManga /
-// Genres (rarely visited), AnilistCallback (only during OAuth).
+// pages/settings/, prefetched on sidebar hover), EditManga / Genres (rarely
+// visited), AnilistCallback (only during OAuth).
 const Reader          = lazy(() => import('./pages/Reader'));
 const EditManga       = lazy(() => import('./pages/EditManga'));
 const Settings        = lazy(() => import('./pages/Settings'));
-const Libraries       = lazy(() => import('./pages/Libraries'));
 const Genres          = lazy(() => import('./pages/Genres'));
 const ArtGallery      = lazy(() => import('./pages/ArtGallery'));
 const ThirdPartySourcing = lazy(() => import('./pages/ThirdPartySourcing'));
@@ -316,7 +315,8 @@ export default function App() {
                 }
               />
               <Route path="/read/:chapterId" element={<Reader />} />
-              <Route path="/libraries" element={<Libraries />} />
+              {/* Old address of Settings → Library Management */}
+              <Route path="/libraries" element={<Navigate to="/settings" replace state={{ section: 'libraries' }} />} />
               <Route path="/settings" element={<Settings />} />
               <Route path="/downloads" element={<Downloads />} />
               <Route path="/auth/anilist/callback" element={<AnilistCallback />} />

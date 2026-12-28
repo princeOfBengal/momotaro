@@ -1,6 +1,7 @@
 const express = require('express');
 const { getDb } = require('../db/database');
 const { asyncWrapper } = require('../middleware/asyncWrapper');
+const { hiddenLibraryIds, visibleLibrarySql } = require('../auth/libraryAccess');
 const {
   galleryThumbUrl, ensureGalleryThumb, removeGalleryThumbs,
 } = require('../scanner/galleryThumbs');
@@ -67,7 +68,7 @@ router.get('/gallery/all', asyncWrapper(async (req, res) => {
     JOIN chapters c ON c.id = ag.chapter_id
     JOIN pages p    ON p.id = ag.page_id
     LEFT JOIN libraries l ON l.id = m.library_id
-    WHERE (m.library_id IS NULL OR l.show_in_all = 1)
+    WHERE (m.library_id IS NULL OR l.show_in_all = 1)${visibleLibrarySql(hiddenLibraryIds(db, req.user?.id))}
     ORDER BY m.title COLLATE NOCASE ASC, ag.created_at DESC, ag.id DESC
   `).all();
 

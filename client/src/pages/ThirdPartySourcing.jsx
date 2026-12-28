@@ -449,7 +449,7 @@ function ThirdPartySourcingInner() {
                   onClick={() => openSeries(r)}
                 >
                   {r.cover_url
-                    ? <img src={r.cover_url} alt="" className="tps-result-cover" loading="lazy" />
+                    ? <img src={r.cover_url} alt="" referrerPolicy="no-referrer" className="tps-result-cover" loading="lazy" />
                     : <div className="tps-result-cover tps-result-cover-empty" />}
                   <div className="tps-result-info">
                     <p className="tps-result-title">{r.title || '(untitled)'}</p>
@@ -473,7 +473,7 @@ function ThirdPartySourcingInner() {
             <section className="tps-series-pane">
               <div className="tps-series-head">
                 {activeSeries.cover_url && (
-                  <img className="tps-series-cover" src={activeSeries.cover_url} alt="" />
+                  <img className="tps-series-cover" src={activeSeries.cover_url} alt="" referrerPolicy="no-referrer" />
                 )}
                 <div className="tps-series-headinfo">
                   <h2 className="tps-series-title">{activeSeries.title}</h2>

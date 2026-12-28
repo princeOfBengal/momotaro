@@ -13,14 +13,29 @@ schedules dispatch missing chapters through the same download queue.
 
 - **MangaDex** — full support (search, series detail, chapter listing, image download).
 - **WeebCentral** — full support (HTML-scraping; no auth, no Cloudflare gate). See [WeebCentral notes](#weebcentral-notes) below.
-- **MangaBall** — full support (uses MangaBall's own `/api/v1/` REST endpoints with Laravel-style CSRF; session warmed lazily and cached for 10 minutes). See [MangaBall notes](#mangaball-notes) below.
+- **MangaBall** — full support (open JSON API at `api.mangaball.net`). See [MangaBall notes](#mangaball-notes) below.
 - **MangaTaro** — full support (uses the site's `/auth/*` JSON API; chapter list requires a time-derived MD5 token reproduced server-side, page list is open).
 - **MangaDotNet** — full support (clean `/api/*` REST surface from a React Router v7 SSR app; no auth, no token).
-- **ComiKuro** — full support via the site's allowlisted CORS proxy. ComiKuro is itself a metadata aggregator; chapter pages are pinned to the kaliscan upstream through `https://api.comikuro.to/api/_proxy/proxy`.
-- **comix.to** — partial support (search, series detail, URL recording, cross-source linkage). Chapter listing and image fetching are gated by an obfuscated JS-VM security token; see [comix.to limitations](#comixto-limitations) below.
+- **MangaKatana** — full support (HTML scraping). See [MangaKatana notes](#mangakatana-notes) below.
+- **Dynasty Reader** — full support (JSON API; yuri-focused catalogue). See [Dynasty Reader notes](#dynasty-reader-notes) below.
+- **Atsumaru** — full support (JSON API). See [Atsumaru notes](#atsumaru-notes) below.
+- **Comix** — series details and URL recording only; search, chapter lists and images need a browser-only token. See [Comix limitations](#comix-limitations) below.
 - **MangaKakalot** — full support (search, series detail, chapter listing, image download) via the `mangakakalove.com` mirror, built on the shared [MangaBox base](#mangabox-family-mangakakalot--natomanga). See [MangaBox notes](#mangabox-family-mangakakalot--natomanga) below.
 - **Natomanga** — full support (search, series detail, chapter listing, image download); the Manganato/Natomanga family, built on the same shared MangaBox base (search via `natomanga.com`, content via `manganato.gg`). See [MangaBox notes](#mangabox-family-mangakakalot--natomanga) below.
-- **MangaFire** — partial support (URL-paste search, series detail, and **full per-language chapter list** via the open `/ajax/manga/{hid}/chapter/{lang}` JSON endpoint, scheduler diff works). Keyword search and image fetch need a browser-generated `vrf` token; see [MangaFire limitations](#mangafire-limitations) below.
+
+To check them all against the live sites, run `node scripts/verify-sources.cjs`
+(or name the ones to check). It searches, opens a series, lists chapters and
+decodes real page images for each source, without writing anything. Comix is
+expected to fail.
+
+**Removed in December 2026:**
+
+- ComiKuro: the site and its API were replaced by an "Under construction" page.
+- MangaFire: the rebuilt site answers every request, including search, with
+  `403 {"code":"missing_token"}` unless it carries a token minted by obfuscated
+  browser code, which momotaro does not reproduce.
+
+Their `comikuro_id` and `mangafire_id` columns remain in the database, unused.
 
 The reference projects called out in the spec —
 [keiyoushi/extensions-source](https://github.com/keiyoushi/extensions-source)
@@ -45,7 +60,8 @@ The page has four panes:
 
 1. **Source picker + search** — source dropdown populated from
    `GET /api/sources` (MangaDex, WeebCentral, MangaBall, MangaTaro,
-   MangaDotNet, ComiKuro, comix.to, MangaKakalot, Natomanga, MangaFire) and
+   MangaDotNet, Comix, MangaKakalot, Natomanga, MangaKatana, Dynasty
+   Reader, Atsumaru) and
    a title query box. When the page is opened from a per-manga *Find more sources*
    link (`/third-party-sourcing?manga_id=N`), the search box is pre-filled
    with the manga's title and the target is locked to mode='existing' for
@@ -76,14 +92,15 @@ The page has four panes:
 | [server/src/sources/urlParser.js](../server/src/sources/urlParser.js) | URL ↔ `(source, source_id)` translation for every adapter |
 | [server/src/sources/mangadex.js](../server/src/sources/mangadex.js) | MangaDex API client — search, series, chapters, MangaDex@Home image URLs |
 | [server/src/sources/weebcentral.js](../server/src/sources/weebcentral.js) | WeebCentral HTML/HTMX scraper |
-| [server/src/sources/mangaball.js](../server/src/sources/mangaball.js) | MangaBall `/api/v1/` client with CSRF session warmup |
+| [server/src/sources/mangaball.js](../server/src/sources/mangaball.js) | MangaBall `api.mangaball.net` JSON client |
 | [server/src/sources/mangataro.js](../server/src/sources/mangataro.js) | MangaTaro `/auth/*` JSON client with time-derived token |
 | [server/src/sources/mangadotnet.js](../server/src/sources/mangadotnet.js) | MangaDotNet `/api/*` REST client |
-| [server/src/sources/comikuro.js](../server/src/sources/comikuro.js) | ComiKuro proxy-routed adapter, kaliscan-pinned for pages |
-| [server/src/sources/comixto.js](../server/src/sources/comixto.js) | comix.to search + series detail; chapters/pages gated |
+| [server/src/sources/mangakatana.js](../server/src/sources/mangakatana.js) | MangaKatana HTML scraper |
+| [server/src/sources/dynasty.js](../server/src/sources/dynasty.js) | Dynasty Reader JSON client |
+| [server/src/sources/atsumaru.js](../server/src/sources/atsumaru.js) | Atsumaru JSON client |
+| [server/src/sources/comixto.js](../server/src/sources/comixto.js) | Comix series detail from the title page; everything else gated |
 | [server/src/sources/mangakakalot.js](../server/src/sources/mangakakalot.js) | MangaKakalot — thin MangaBox config (full support via `mangakakalove.com` mirror) |
 | [server/src/sources/natomanga.js](../server/src/sources/natomanga.js) | Natomanga / Manganato — thin MangaBox config (full support; search via `natomanga.com`, content via `manganato.gg`) |
-| [server/src/sources/mangafire.js](../server/src/sources/mangafire.js) | MangaFire URL-paste search + series-page chapter scrape |
 | [server/src/downloader/queue.js](../server/src/downloader/queue.js) | Persistent FIFO download queue with configurable concurrency + per-page delay |
 | [server/src/scheduler/index.js](../server/src/scheduler/index.js) | Per-manga `manga_schedules` polling loop and `checkOneManga` worker |
 | [server/src/routes/sources.js](../server/src/routes/sources.js) | `/api/sources/*` REST endpoints + manga linkage + schedule routes |
@@ -122,72 +139,27 @@ flags those rows so the user knows in advance.
 
 ### MangaBall notes
 
-The MangaBall adapter ([server/src/sources/mangaball.js](../server/src/sources/mangaball.js))
-is the **third source after MangaDex and WeebCentral with full chapter
-download support**. The site is a PHP app at `mangaball.net` exposing a
-clean `/api/v1/` REST surface protected by Laravel-style CSRF.
+MangaBall ([server/src/sources/mangaball.js](../server/src/sources/mangaball.js))
+was rebuilt as a Next.js app in 2026. Reads come from an open JSON API at
+`https://api.mangaball.net/api/v1`, with no session or CSRF token:
 
-**Auth model:** three protections that all need to be satisfied on every
-API call:
+- `POST /title/search/`: body `{keyword, page, limit, adult_mode}`.
+- `GET /title/detail/{ObjectId}`: series detail.
+- `POST /chapter/chapter-listing-by-title-id`: body `{title_id}`. One row per
+  translation, with `lang`, `number`, `volume` and group.
+- `GET /chapter-detail?chapter_id={ObjectId}`: absolute page URLs in
+  `data.chapter.pages`.
 
-1. `PHPSESSID` cookie — set by any HTML page; required on every API call
-2. CSRF token — embedded in every page as `<meta name="csrf-token" content="…">`,
-   sent back as the `X-CSRF-TOKEN` header on every API request
-3. `X-Requested-With: XMLHttpRequest` — the API rejects requests without
-   it as cross-origin
+Images come from several rotating hosts. Some refuse requests without a
+MangaBall `Referer`, so the adapter exports `IMAGE_HEADERS`.
 
-The adapter warms a session lazily on first call (GET `/` → parse
-PHPSESSID + csrf-token meta) and caches it for 10 minutes. On 403/419
-(CSRF rejection patterns) it re-warms and retries once.
+**Linkage:** `manga.mangaball_id` holds the 24-hex ObjectId. The rebuild kept the
+old ids, so earlier links still work. The URL parser accepts both the current
+`{ObjectId}-{slug}` form and the old `{slug}-{ObjectId}` form.
 
-**Endpoints used:**
-
-- `POST /api/v1/smart-search/search/` — body (form-encoded):
-  `search_input={query}`. Returns `{code:200, data:{manga:[{title, img,
-  status, url, ...}, ...]}}`. The `url` field carries `/title-detail/{slug}-{ObjectId}/`,
-  from which the adapter pulls the trailing 24-hex ObjectId as the source id.
-- `GET /title-detail/{any-slug}-{ObjectId}/` — series detail HTML scrape.
-  The slug prefix is purely SEO; the site canonicalises any non-empty
-  slug to the real title slug, so the adapter uses a fixed placeholder
-  `series-{ObjectId}` URL. Title is read from the JSON-LD `caption` field
-  and falls back to `og:title`; cover from `og:image`.
-- `POST /api/v1/chapter/chapter-listing-by-title-id/` — body (JSON):
-  `{title_id: "<24-hex ObjectId>"}`. Returns `{code:200, ALL_CHAPTERS:
-  [{number, number_float, title, translations: [{id, language, group,
-  date, pages, url, volume}, ...]}, ...]}`. The adapter walks the
-  per-language translations array and emits one chapter entry per
-  (language, group) pair so the scheduler can reason about each
-  translation independently. The per-translation ObjectId becomes the
-  queue's `source_chapter_id`.
-- `GET /chapter-detail/{translationObjectId}/` — chapter reader HTML
-  scrape. Image URLs are embedded inline as `<img src="https://heracross.red-and-blue.net/storage/{titleId}/{vol}/{ch}/{group}/{lang}/{chapterId}-NNN.webp">`.
-  The adapter accepts any `*.{red-and-blue,black-and-white,poke*}.net/storage/{24-hex}/...`
-  pattern since the site rotates through several Pokémon-themed CDN
-  hostnames (jigglypuff, heracross, bulbasaur, etc.).
-
-**Linkage:** stored in `manga.mangaball_id` as the bare 24-hex ObjectId,
-kept in sync by `syncDenormalizedLinkage` the same way `mangadex_id` is.
-
-**Multi-language / multi-group caveat:** MangaBall typically has 3-5
-scanlation groups per chapter per language, so `getChapters` returns
-many more entries than other sources (720 EN rows for Horimiya across
-multiple groups vs. ~130 chapters from other sources). The scheduler
-diffs by chapter number, so duplicates collapse correctly there. On
-manual-pick downloads the user sees every translation/group separately
-and chooses which one to grab.
-
-**Verified live with Horimiya** (`https://mangaball.net/title-detail/horimiya-68517bef5a163752cfb9d159/`):
-
-- Search: returns 2 hits including the test case with `id=68517bef5a163752cfb9d159`,
-  `status=Completed`, cover URL
-- `getSeries('68517bef5a163752cfb9d159')` → `{ title: 'Horimiya', cover_url, series_url }`
-- `getChapters` EN: 720 rows (groups Suicune / Raikou / Empoleon /
-  Zinmanga / etc.), sorted oldest-first
-- `getChapters` all langs: 1505 rows split across en/ru/pt-br/es/fr/vi
-- `getChapterImages` for `68da947d1ec6dc083a2b20f8` (Ch.0 Suicune):
-  82 page URLs from `jigglypuff.poke-black-and-white.net`. Earlier raw
-  curl on a different chapter fetched a real 230 KB RIFF/WEBP image.
-- Scheduler diff math: with local `{1,2,3,4,5}` → 700 missing EN rows
+**Duplicates:** a chapter usually appears once per scanlation group, so the
+picker shows the same number several times (720 English rows for Horimiya). The
+scheduler compares by chapter number and queues each one once.
 
 ### WeebCentral notes
 
@@ -251,7 +223,9 @@ no auth is required for the read endpoints).
   the chapter list endpoint requires a 16-char MD5-prefix token derived from
   the timestamp plus an hour-based secret. The token algorithm is reproduced
   server-side in `generateToken()` so the adapter doesn't need to scrape the
-  site bundle.
+  site bundle. The site rejects timestamps a few minutes off with `Invalid
+  request`, so the adapter corrects for local clock drift using the `Date`
+  header of its responses.
 - `GET /auth/chapter-content?chapter_id={id}` — page list, no token required.
   Image URLs are absolute (`mangataro.yachts` CDN); the downloader fetches
   them directly.
@@ -275,113 +249,45 @@ auth, no token, no Cloudflare gate.
 - `GET /api/manga/{id}/chapters/list` — full chapter list. Optional `?lang=`
   and `?group_id=` filters mirror the site UI; the adapter omits them so the
   user sees every translation and post-filters client-side.
-- `GET /api/chapters/{chapterId}/images` — page list with `{url, w, h}` per
+- `GET /api/uploads/{chapterId}/images` — page list for chapters listed with
+  `source: "user"`, which is most of them. Upload ids are separate from chapter
+  ids, so the adapter stores them as `user:{id}`. Needs a `Referer`.
+- `GET /api/chapters/{chapterId}/images` — page list for the other chapters, with `{url, w, h}` per
   image. URLs are site-relative and absolutised by the downloader.
 
 **Linkage:** stored in `manga.mangadotnet_id` as the numeric series id.
 
-### ComiKuro notes
+### MangaKatana notes
 
-The ComiKuro adapter ([server/src/sources/comikuro.js](../server/src/sources/comikuro.js))
-is structurally different from the others: ComiKuro is a **metadata
-aggregator** that doesn't host chapter pages for most titles. Its SPA
-scrapes pages from an upstream host per series (kaliscan, comix.to,
-mangaball, zazamanga). The adapter pins kaliscan as the page upstream
-since it has the broadest English coverage and the cleanest HTML.
+MangaKatana ([server/src/sources/mangakatana.js](../server/src/sources/mangakatana.js))
+is server-rendered HTML with no auth: `/?search=…&search_by=book_name` for
+search, `/manga/{slug}.{id}` for detail and the full chapter table, and
+`/manga/{slug}.{id}/c{N}` for the reader, which inlines the page URLs in a script
+array. Covers are hotlink-protected, so `cover_url` is null and the UI shows its
+placeholder.
 
-All HTTP traffic flows through the site's allowlisted CORS proxy at
-`https://api.comikuro.to/api/_proxy/proxy?url=…` so the adapter inherits
-whatever headers the proxy adds.
+**Linkage:** `manga.mangakatana_id` holds `{slug}.{id}`.
 
-**Endpoints (through the proxy):**
+### Dynasty Reader notes
 
-- Search → `https://api.comick.dev/v1.0/search?q={query}&limit=N`. Returns
-  `[{id, hid, slug, title, desc, status, last_chapter, content_rating, country, md_covers:[{b2key}]}]`.
-- Series detail → native ComiKuro `/api/_data/manga?slug={slug}`. Returns
-  `{pageProps:{comic:{…}, artists:[…], authors:[…]}}`.
-- Chapter list → 1) re-search kaliscan for the title to resolve its manga
-  id; 2) `GET /service/backend/chaplist/?manga_id=N&manga_name=…`. Returns
-  HTML the adapter parses for chapter links.
-- Chapter images → `GET /manga/{kaliscan_id}-{slug}/chapter-{number}` and
-  parse the inline `var chapImages = "url1,url2,…"` string. URLs carry
-  time-expiring `acc=…&expires=…` tokens — the downloader fetches them
-  immediately to avoid expiry.
+Dynasty Reader ([server/src/sources/dynasty.js](../server/src/sources/dynasty.js))
+is a yuri-focused scanlation site, so most mainstream titles are absent. Series
+and chapter pages return JSON when `.json` is appended; search is parsed from
+HTML. Only entries the site classes as *Series* are searched, not one-shots,
+doujins or anthologies. Search results have no cover until a series is opened.
 
-**Linkage:** stored in `manga.comikuro_id` as the slug.
+**Linkage:** `manga.dynasty_id` holds the series permalink.
 
-### MangaFire limitations
+### Atsumaru notes
 
-The MangaFire adapter ([server/src/sources/mangafire.js](../server/src/sources/mangafire.js))
-has full **series detail + chapter listing** support — the scheduler can
-compute the local-vs-remote diff against MangaFire and identify missing
-chapters just like MangaDex. Only keyword search and the actual image-fetch
-step are gated, both by the same browser-generated `vrf` token.
+Atsumaru ([server/src/sources/atsumaru.js](../server/src/sources/atsumaru.js))
+has an open JSON API: `/collections/manga/documents/search` for search,
+`/api/manga/page` for detail, `/api/manga/allChapters` for chapters and
+`/api/read/chapter` for pages. Images are on `cdn.atsu.moe`; the same paths on
+`atsu.moe` return 410. Reading a chapter needs the series id too, so chapter ids
+are stored as `{mangaId}/{chapterId}`.
 
-**The `vrf` token (lesson from Mihon):** MangaFire signs its protected AJAX
-calls with a `vrf` query parameter generated by its obfuscated `scripts.js`
-(the literal `vrf` / `ajax/read` strings aren't even present in the bundle —
-they're assembled from encoded fragments). Mihon/keiyoushi's MangaFire
-extension does **not** reproduce the algorithm: it loads the page in a real
-**WebView**, lets the site's own JS mint the token, and intercepts the
-resulting request URL to read `?vrf=`. Reproducing that server-side needs a
-headless browser (Puppeteer ~200 MB) or an external resolver — deliberately
-out of scope for momotaro's dependency footprint — so search and image
-download stay gated. (Images are additionally **scrambled**: the read AJAX
-returns `[url, _, offset]` triples and a non-zero `offset` means the page
-must be de-scrambled client-side.)
-
-**Endpoints:**
-
-- `GET /manga/{slug}.{hid}` — open. Server-rendered HTML: title, author,
-  status, cover (`<img itemprop="image">`), per-language list.
-- `GET /ajax/manga/{hid}/chapter/{lang}` — **open** JSON
-  (`{status:200, result:"<li data-number=…>…"}`). The endpoint Mihon uses
-  for the chapter list; works per-language without re-fetching the series
-  page. A sibling `/ajax/manga/{hid}/volume/{lang}` returns volumes.
-- `GET /filter?keyword=…` — `{status:403, "Request is invalid."}` without a
-  `vrf` token. Keyword search isn't usable.
-- `GET /ajax/read/chapter/{itemId}?vrf=…` — page list. Same `403 "Request is
-  invalid."` without the token.
-
-**What works:**
-
-- Pasting `https://mangafire.to/manga/{slug}.{hid}` into the search box on
-  the **Third Party Sourcing** page (or into the per-manga URL manager).
-  `searchSeries` detects URL-shaped queries, fetches the series page, and
-  returns a single rich result. Verified against
-  `https://mangafire.to/manga/horimiyaa.6nm0` — title `Horimiya`, author
-  `Daisuke Hagiwara`, status `Completed`, cover, 6 available languages.
-- `getSeries(id)` returns the same record by direct id lookup.
-- `getChapters(id, { languages })` lists chapters via the open chapter AJAX
-  (254 EN chapters for Horimiya; EN+FR = 309), with per-row `number`,
-  `volume` (Vol 0 normalised to null), title (subtitle stripped of the
-  "Chapter N:" prefix), language, published-date label, and a stable `id`
-  of the form `/read/{slug.hid}/{lang}/chapter-N`. Multi-language is opt-in
-  via the `languages` option; default `['en']`.
-- **Scheduler diff works against MangaFire** — the scheduler walks the
-  recorded MangaFire URL, calls `getChapters`, diffs against the local
-  folder by chapter number, and identifies the missing set. Only the
-  subsequent image-download step fails — those chapters surface in
-  `download_jobs` as `failed` with the gated-error string.
-- URL parser recognises both `/manga/…` and `/read/…` paths and
-  canonicalises to `/manga/{slug}.{hid}`. Linkage stored in
-  `manga.mangafire_id`, kept in sync by `syncDenormalizedLinkage`.
-
-**What returns a clear error:**
-
-- Direct keyword search (non-URL query): explainer telling the user to
-  paste a URL instead (the `/filter` endpoint needs a vrf token).
-- Any download attempt: the gated-error string (vrf token + scrambling)
-  lands in `download_jobs.error` and (for scheduled runs)
-  `manga_schedules.last_result`.
-
-**Practical workflow:** the same as comix.to — pair the MangaFire URL
-(which gives the scheduler a working chapter list it can diff against) with
-a MangaDex URL (which actually downloads the missing images) on the same
-manga. The URL store allows multiple URLs per manga; the scheduler dedupes
-by `(source, source_id)` and the diff dedupes by chapter number, so
-chapters identified as missing through the MangaFire URL get downloaded
-through the MangaDex URL when both are present.
+**Linkage:** `manga.atsumaru_id` holds the case-sensitive series id.
 
 ### MangaBox family (MangaKakalot & Natomanga)
 
@@ -447,48 +353,22 @@ for Ch.1 → a real 538 KB `.webp` page download from `imgs-2.2xstorage.com`
 Both adapters resolve the same data because the mirrors share one slug
 namespace.
 
-### comix.to limitations
+### Comix limitations
 
-The comix.to adapter ([server/src/sources/comixto.js](../server/src/sources/comixto.js))
-implements **search and series detail** against the site's public JSON API
-at `/api/v1`. The two endpoints needed for actual chapter download are
-gated:
+Comix ([server/src/sources/comixto.js](../server/src/sources/comixto.js)) moved
+from comix.to to **comix.li** in 2026; `comix.name` lists its current domains. The
+adapter id is still `comixto` because it is stored in the database, and the URL
+parser accepts the old and new domains.
 
-- `GET /api/v1/manga/{hid}/chapters` → `{"status":"error","message":"Missing token.","code":403}`
-- `GET /api/v1/chapters/{hid}/pages` → same
+Its whole `/api/v1` surface, now including search, needs a token minted by
+obfuscated browser code, which momotaro does not reproduce. The server-rendered
+title page is still open, so this much works:
 
-The token is derived in the browser by an obfuscated VM-bytecode module
-that runs as an axios request interceptor. Reproducing it server-side
-would require either JSDOM + the obfuscated module (fragile, breaks on
-every site update) or bundling Puppeteer/Playwright (~200 MB) — neither
-is appropriate for a self-hosted manga server's dependency footprint.
+- Pasting a title URL into the search box, which returns that series
+- Series detail (cover, synopsis, year, status, genres, latest chapter)
+- Recording a Comix URL against a manga
 
-**What works:**
-
-- Title search via the **Third Party Sourcing** page (the source dropdown
-  exposes Comix.to alongside MangaDex)
-- Series detail (cover, synopsis, year, status, genres, last chapter)
-- Pasting `https://comix.to/title/{hid}` URLs into the per-manga URL
-  manager — the URL parser recognises both bare-hid and SEO-slug forms
-  (`/title/5ze6g`, `/title/5ze6g-horimiya`, `/title/5ze6g-horimiya/2602732-chapter-1`)
-- Linkage to `manga.comixto_id`, kept in sync by `syncDenormalizedLinkage`
-  the same way `mangadex_id` is
-
-**What returns a clear error:**
-
-- Any download attempt against a comix.to URL — the worker writes
-  `comix.to chapter access is gated by a browser-only security token; use
-  the linked MangaDex URL for actual downloads.` to `download_jobs.error`
-- Scheduler runs against comix.to-only series — the same string lands in
-  `manga_schedules.last_result`, visible in **Settings → Scheduling**
-
-**Cross-source fallback:** the comix.to series response includes a
-`links` block with the matching IDs at AniList, MyAnimeList,
-MangaUpdates, MangaDex, and MangaBaka. Practical workflow for a series
-that's available on both sites: link both URLs to your manga (the URL
-manager allows multiple URLs per manga), and the MangaDex one will
-handle actual downloads while the comix.to one serves as a record /
-visual confirmation in the Scheduling page.
+Keyword search, chapter lists and downloads fail with a clear message.
 
 ### MangaDex specifics
 
@@ -563,7 +443,7 @@ There are two layers, and they're kept in sync:
 
 1. **`manga_source_urls`** — the authoritative log of every third-party URL
    ever associated with a manga. Multiple rows per manga are normal (alternate
-   mirror, replacement after a dead link, second source like comix.to once it
+   mirror, replacement after a dead link, second source like WeebCentral once it
    ships). Each row carries `(source, source_id, url, label, created_at,
    last_used_at)`.
 2. **Per-source columns on `manga`** (`mangadex_id`, …) — denormalized
@@ -577,15 +457,16 @@ There are two layers, and they're kept in sync:
 | Column | Source | Filled by |
 |---|---|---|
 | `mangadex_id` | MangaDex (UUID string) | Most recent `manga_source_urls` row with `source='mangadex'` |
-| `comixto_id` | comix.to (hid) | Most recent `manga_source_urls` row with `source='comixto'` |
+| `comixto_id` | Comix (hid) | Most recent `manga_source_urls` row with `source='comixto'` |
 | `mangakakalot_id` | MangaKakalot (slug) | Most recent `manga_source_urls` row with `source='mangakakalot'` |
-| `mangafire_id` | MangaFire (`{slug}.{hid}`) | Most recent `manga_source_urls` row with `source='mangafire'` |
 | `weebcentral_id` | WeebCentral (ULID) | Most recent `manga_source_urls` row with `source='weebcentral'` |
 | `mangaball_id` | MangaBall (24-hex ObjectId) | Most recent `manga_source_urls` row with `source='mangaball'` |
 | `mangataro_id` | MangaTaro (slug) | Most recent `manga_source_urls` row with `source='mangataro'` |
 | `mangadotnet_id` | MangaDotNet (numeric id) | Most recent `manga_source_urls` row with `source='mangadotnet'` |
-| `comikuro_id` | ComiKuro (slug) | Most recent `manga_source_urls` row with `source='comikuro'` |
 | `natomanga_id` | Natomanga (slug) | Most recent `manga_source_urls` row with `source='natomanga'` |
+| `mangakatana_id` | MangaKatana (`{slug}.{id}`) | Most recent `manga_source_urls` row with `source='mangakatana'` |
+| `dynasty_id` | Dynasty Reader (permalink) | Most recent `manga_source_urls` row with `source='dynasty'` |
+| `atsumaru_id` | Atsumaru (series id) | Most recent `manga_source_urls` row with `source='atsumaru'` |
 
 ### Auto-recording
 
@@ -616,15 +497,16 @@ response includes the list of accepted patterns so the user knows what to
 paste. Recognised today:
 
 - `https://mangadex.org/title/{uuid}` (also `.cc` and `.com` legacy mirrors)
-- `https://comix.to/title/{hid}[-{seo-slug}[/{chapter-id}-chapter-N]]`
+- `https://comix.li/title/{hid}[-{seo-slug}[/{chapter-id}-chapter-N]]` (also `comix.to`, `.st`, `.ws`, `.name`)
 - `https://www.mangakakalot.gg/manga/{slug}`
-- `https://mangafire.to/manga/{slug}.{hid}` (also `/read/{slug}.{hid}/{lang}/chapter-N`)
 - `https://weebcentral.com/series/{ULID}`
-- `https://mangaball.net/title-detail/{slug}-{ObjectId}/`
+- `https://mangaball.net/title-detail/{ObjectId}-{slug}` (also the older `{slug}-{ObjectId}/`)
 - `https://mangataro.org/manga/{slug}` (also `/read/{slug}`)
 - `https://mangadot.net/manga/{id}`
-- `https://comikuro.to/manga/{slug}`
 - `https://www.natomanga.com/manga/{slug}` (also `manganato.gg`, `nelomanga.com`, `nelomanga.net` mirrors)
+- `https://mangakatana.com/manga/{slug}.{id}`
+- `https://dynasty-scans.com/series/{slug}`
+- `https://atsu.moe/manga/{id}` (also `/read/{id}/{chapterId}`)
 
 ### Legacy direct-linkage routes
 

@@ -45,7 +45,7 @@ momotaro/
 │       ├── routes/               # API route handlers (library, chapters, pages, progress, settings, metadata, optimize, admin, adminAuth, gallery, config, sources, pairing, network, users, userPreferences, appVersion)
 │       ├── scanner/              # Library scanning, CBZ extract cache + scheduler, thumbnails, cover priority
 │       ├── metadata/             # AniList / MAL / MangaUpdates / Doujinshi.info + per-source JSON cache
-│       ├── sources/              # Third Party Sourcing adapters (mangadex, weebcentral, mangaball, mangataro, mangadotnet, comikuro, comix.to, mangakakalot, natomanga, mangafire; _mangabox shared base) + URL parser
+│       ├── sources/              # Third Party Sourcing adapters (mangadex, weebcentral, mangaball, mangataro, mangadotnet, comixto, mangakakalot, natomanga, mangakatana, dynasty, atsumaru; _mangabox shared base) + URL parser
 │       ├── downloader/queue.js   # Persistent FIFO download queue for the Third Party Sourcing flow
 │       ├── scheduler/            # Per-manga `manga_schedules` poll loop and run-now worker
 │       ├── auth/                 # Sessions + auth primitives — `adminSession`, `userSession`, `loginLockout` / `pinLockout`, `rateLimit`, `connectionLog`, `crypto` (scrypt password hash + token gen), `ipEnrichment`, `userAgent`

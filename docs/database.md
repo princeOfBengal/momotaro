@@ -51,15 +51,18 @@ One row per manga folder.
 | `mangaupdates_id` | INTEGER | MangaUpdates `series_id` (the modern long-form ID) |
 | `doujinshi_id` | TEXT | Doujinshi.info book slug, e.g. `glasses-in-summer-life` |
 | `mangadex_id` | TEXT | MangaDex series UUID — denormalized "active" pointer kept in sync with `manga_source_urls` by `syncDenormalizedLinkage`. See [sources.md § Source linkage](./sources.md#source-linkage). |
-| `comixto_id` | TEXT | comix.to series hid |
+| `comixto_id` | TEXT | Comix series hid |
 | `mangakakalot_id` | TEXT | MangaKakalot slug |
-| `mangafire_id` | TEXT | MangaFire `{slug}.{hid}` composite |
+| `mangafire_id` | TEXT | **Unused.** MangaFire `{slug}.{hid}`; the source was removed in December 2026 |
 | `weebcentral_id` | TEXT | WeebCentral ULID (26-char Crockford base32) |
 | `mangaball_id` | TEXT | MangaBall 24-hex ObjectId |
 | `mangataro_id` | TEXT | MangaTaro slug |
 | `mangadotnet_id` | TEXT | MangaDotNet numeric series id |
-| `comikuro_id` | TEXT | ComiKuro slug |
+| `comikuro_id` | TEXT | **Unused.** ComiKuro slug; the source was removed in December 2026 |
 | `natomanga_id` | TEXT | Natomanga / Manganato slug |
+| `mangakatana_id` | TEXT | MangaKatana `{slug}.{id}` |
+| `dynasty_id` | TEXT | Dynasty Reader series permalink |
+| `atsumaru_id` | TEXT | Atsumaru series id |
 | `score` | REAL | Average score from metadata source (0–10 scale) |
 | `metadata_source` | TEXT | `none`, `anilist`, `myanimelist`, `mangaupdates`, `doujinshi`, `local` — controls which source's text fields the UI displays |
 | `track_volumes` | INTEGER | **Deprecated, unused.** Volumes are detected per file — see [scanner.md § Volume or chapter](./scanner.md#volume-or-chapter) |
@@ -237,13 +240,13 @@ default user (id=1).
 
 ### `manga_source_urls`
 
-Authoritative log of every third-party-source URL ever associated with a manga. Multiple rows per manga are normal (alternate mirror, replacement after a dead link, second source like comix.to alongside the active MangaDex link). Powers the Third Party Sourcing URL manager (see [sources.md § Source linkage](./sources.md#source-linkage)).
+Authoritative log of every third-party-source URL ever associated with a manga. Multiple rows per manga are normal (alternate mirror, replacement after a dead link, second source like WeebCentral alongside the active MangaDex link). Powers the Third Party Sourcing URL manager (see [sources.md § Source linkage](./sources.md#source-linkage)).
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | INTEGER PK | Auto-increment |
 | `manga_id` | INTEGER FK | References `manga(id)`, CASCADE delete |
-| `source` | TEXT | Adapter id — `mangadex`, `comixto`, `mangakakalot`, `mangafire`, `weebcentral`, `mangaball`, `mangataro`, `mangadotnet`, `comikuro` |
+| `source` | TEXT | Adapter id — `mangadex`, `comixto`, `mangakakalot`, `weebcentral`, `mangaball`, `mangataro`, `mangadotnet`, `natomanga`, `mangakatana`, `dynasty`, `atsumaru` |
 | `source_id` | TEXT | Series id at that source (UUID / slug / ObjectId / hid depending on adapter) |
 | `url` | TEXT | Canonical landing URL produced by `buildUrl` in [sources/urlParser.js](../server/src/sources/urlParser.js) |
 | `label` | TEXT | Optional user-set display label |
@@ -254,7 +257,7 @@ Authoritative log of every third-party-source URL ever associated with a manga. 
 
 **Indexes:** `idx_manga_source_urls_manga ON manga_source_urls(manga_id)`, `idx_manga_source_urls_source ON manga_source_urls(source)`
 
-The per-source columns on `manga` (`mangadex_id`, …, `comikuro_id`) are denormalized pointers maintained by `syncDenormalizedLinkage` in [routes/sources.js](../server/src/routes/sources.js): after every insert/update/delete the column is set to the `source_id` of the most recent matching row, or NULL when no row of that source remains.
+The per-source columns on `manga` (`mangadex_id`, …, `atsumaru_id`) are denormalized pointers maintained by `syncDenormalizedLinkage` in [routes/sources.js](../server/src/routes/sources.js): after every insert/update/delete the column is set to the `source_id` of the most recent matching row, or NULL when no row of that source remains.
 
 ### `manga_schedules`
 
@@ -513,15 +516,18 @@ Columns added via `addColumnIfMissing` (safe to run on every startup):
 | `manga` | `doujinshi_id` | Doujinshi.info integration |
 | `manga` | `mangaupdates_id` | MangaUpdates integration |
 | `manga` | `mangadex_id` | Third Party Sourcing — MangaDex linkage |
-| `manga` | `comixto_id` | Third Party Sourcing — comix.to linkage |
+| `manga` | `comixto_id` | Third Party Sourcing — Comix linkage |
 | `manga` | `mangakakalot_id` | Third Party Sourcing — MangaKakalot linkage |
-| `manga` | `mangafire_id` | Third Party Sourcing — MangaFire linkage |
+| `manga` | `mangafire_id` | Unused — MangaFire was removed in December 2026 |
 | `manga` | `weebcentral_id` | Third Party Sourcing — WeebCentral linkage |
 | `manga` | `mangaball_id` | Third Party Sourcing — MangaBall linkage |
 | `manga` | `mangataro_id` | Third Party Sourcing — MangaTaro linkage |
 | `manga` | `mangadotnet_id` | Third Party Sourcing — MangaDotNet linkage |
-| `manga` | `comikuro_id` | Third Party Sourcing — ComiKuro linkage |
+| `manga` | `comikuro_id` | Unused — ComiKuro was removed in December 2026 |
 | `manga` | `natomanga_id` | Third Party Sourcing — Natomanga / Manganato linkage |
+| `manga` | `mangakatana_id` | Third Party Sourcing — MangaKatana linkage |
+| `manga` | `dynasty_id` | Third Party Sourcing — Dynasty Reader linkage |
+| `manga` | `atsumaru_id` | Third Party Sourcing — Atsumaru linkage |
 | `manga` | `anilist_cover` | AniList thumbnail filename |
 | `manga` | `mal_cover` | MyAnimeList thumbnail filename |
 | `manga` | `mangaupdates_cover` | MangaUpdates thumbnail filename |

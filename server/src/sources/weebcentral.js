@@ -249,7 +249,7 @@ function pickText(html, re) {
  *
  * The fragment is a series of <div class="flex items-center" x-data="…">
  * blocks — one per chapter. Each block contains:
- *   - the chapter ULID via <a href="https://weebcentral.com/chapters/{ULID}">
+ *   - the chapter ULID via <a href="/chapters/{ULID}"> (relative or absolute)
  *   - the chapter label via the first <span class="">Page. N</span>
  *   - the publish timestamp via the x-data="checkNewChapter('ISO8601')" attr
  *
@@ -273,7 +273,7 @@ function parseChapterList(html) {
   for (let i = 1; i < blocks.length; i++) {
     const block = blocks[i];
     const dateM = block.match(/checkNewChapter\('([^']+)'\)/);
-    const urlM  = block.match(/href="(https:\/\/weebcentral\.com\/chapters\/[0-9A-HJKMNP-TV-Z]{26})"/i);
+    const urlM  = block.match(/href="(?:https:\/\/weebcentral\.com)?\/chapters\/([0-9A-HJKMNP-TV-Z]{26})"/i);
     if (!urlM) continue;
     const labelM = block.match(/<span class="">([^<]+)<\/span>/);
     const label  = labelM ? decodeEntities(labelM[1]).trim() : null;
@@ -286,7 +286,7 @@ function parseChapterList(html) {
       if (numM) number = parseFloat(numM[1]);
     }
 
-    const chapterUlid = urlM[1].split('/').pop().toUpperCase();
+    const chapterUlid = urlM[1].toUpperCase();
     out.push({
       // The ULID is the stable opaque identifier the worker passes back to
       // getChapterImages — mirrors mangadex's chapter id contract.

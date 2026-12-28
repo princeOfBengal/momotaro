@@ -38,6 +38,11 @@ const { createPacer } = require('./_pacer');
 //        URLs are site-relative ("/chapters/manga_196/chapter_1/001.webp"),
 //        so the downloader needs them absolutised against mangadot.net.
 //
+//     GET  /api/uploads/{chapterId}/images              — same, for chapters
+//        listed with `source: "user"` (most of the catalogue). The two kinds
+//        have separate id spaces, so upload ids carry a "user:" prefix here.
+//        This path is refused without a Referer.
+//
 //   Image host is mangadot.net itself — no CDN, no token, no Referer
 //   gating; verified end-to-end with curl returning valid WEBP bytes.
 //
@@ -47,6 +52,7 @@ const { createPacer } = require('./_pacer');
 const SITE_BASE  = 'https://mangadot.net';
 const USER_AGENT = 'Mozilla/5.0 (Momotaro/1.0; +https://github.com/momotaro)';
 const REQUEST_INTERVAL_MS = 250;
+const UPLOAD_PREFIX = 'user:';
 
 const _pacer = createPacer(REQUEST_INTERVAL_MS);
 
@@ -210,7 +216,7 @@ function normalizeChapter(item) {
     ? item.groups.map(g => g?.name).filter(Boolean).join(', ')
     : (item.scanlator_name || item.group_name || null);
   return {
-    id:           String(item.id),
+    id:           item.source === 'user' ? `${UPLOAD_PREFIX}${item.id}` : String(item.id),
     number:       Number.isFinite(num) ? num : null,
     volume:       Number.isFinite(vol) ? vol : null,
     title:        item.chapter_title || null,
@@ -267,7 +273,11 @@ async function getChapters(id, { languages = ['en'] } = {}) {
  */
 async function getChapterImages(chapterId) {
   if (!chapterId) throw new Error('chapterId is required');
-  const data = await pacedFetch(`${SITE_BASE}/api/chapters/${encodeURIComponent(chapterId)}/images`);
+  const isUpload = String(chapterId).startsWith(UPLOAD_PREFIX);
+  const id = isUpload ? String(chapterId).slice(UPLOAD_PREFIX.length) : chapterId;
+  const data = await pacedFetch(
+    `${SITE_BASE}/api/${isUpload ? 'uploads' : 'chapters'}/${encodeURIComponent(id)}/images`
+  );
   const images = Array.isArray(data?.images) ? data.images : [];
   const files = images
     .map(img => absoluteUrl(typeof img === 'string' ? img : img?.url))

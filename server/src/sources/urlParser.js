@@ -13,6 +13,9 @@ const MANGADEX_SLUG = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 // URLs of the form `/title/{hid}-{seo-slug}` — observed examples: 5ze6g,
 // jjeq3, pem4, 55kym, ll172, 116167. Accept 3..10 alphanumerics.
 const COMIXTO_HID = /^[a-z0-9]{3,10}$/i;
+// The ObjectId may lead (current site) or trail (pre-2026 links) the slug.
+const MANGABALL_URL =
+  /^https?:\/\/(?:www\.)?mangaball\.net\/title-detail\/(?:[a-z0-9_-]+-)?([a-f0-9]{24})(?:-[^/?#]*)?\/?(?:[?#].*)?$/i;
 
 const PARSERS = [
   {
@@ -33,7 +36,8 @@ const PARSERS = [
   {
     source: 'mangaball',
     // mangaball.net URLs:
-    //   - title page:   https://mangaball.net/title-detail/{slug}-{ObjectId}/
+    //   - title page:   https://mangaball.net/title-detail/{ObjectId}-{slug}
+    //   - pre-2026:     https://mangaball.net/title-detail/{slug}-{ObjectId}/
     //   - chapter page: https://mangaball.net/chapter-detail/{ObjectId}/
     //
     // The MongoDB ObjectId (24 hex chars) is the stable identifier; the
@@ -41,9 +45,9 @@ const PARSERS = [
     // {ObjectId}/ to the canonical slugged form, so we canonicalise to a
     // safe placeholder slug ("series-") + the ObjectId.
     match: (u) =>
-      /^https?:\/\/(www\.)?mangaball\.net\/title-detail\/(?:[a-z0-9_-]+-)?[a-f0-9]{24}\/?$/i.test(u),
+      MANGABALL_URL.test(u),
     extract: (u) => {
-      const m = u.match(/\/title-detail\/(?:[a-z0-9_-]+-)?([a-f0-9]{24})\/?$/i);
+      const m = u.match(MANGABALL_URL);
       if (!m) return null;
       return { source: 'mangaball', source_id: m[1].toLowerCase() };
     },
@@ -69,28 +73,6 @@ const PARSERS = [
       return { source: 'weebcentral', source_id: m[1].toUpperCase() };
     },
     build: (id) => `https://weebcentral.com/series/${id}`,
-  },
-  {
-    source: 'mangafire',
-    // mangafire.to URLs:
-    //   - title page:   https://mangafire.to/manga/{slug}.{hid}
-    //   - chapter page: https://mangafire.to/read/{slug}.{hid}/{lang}/chapter-N
-    //
-    // The {slug}.{hid} composite is the actual series identifier — both
-    // halves are required at the source (the bare slug 404s, the bare hid
-    // 404s). We canonicalise to the /manga/ form regardless of where the
-    // user pasted from.
-    match: (u) =>
-      /^https?:\/\/(www\.)?mangafire\.to\/(manga|read)\/[a-z0-9_-]+\.[a-z0-9]+/i.test(u),
-    extract: (u) => {
-      const m = u.match(/\/(?:manga|read)\/([a-z0-9_-]+\.[a-z0-9]+)/i);
-      if (!m) return null;
-      const id = m[1];
-      // Sanity-check shape: slug then dot then short id of 2..10 chars.
-      if (!/^[a-z0-9_-]{1,200}\.[a-z0-9]{2,10}$/i.test(id)) return null;
-      return { source: 'mangafire', source_id: id };
-    },
-    build: (id) => `https://mangafire.to/manga/${id}`,
   },
   {
     source: 'mangakakalot',
@@ -134,23 +116,37 @@ const PARSERS = [
     build: (slug) => `https://www.natomanga.com/manga/${slug}`,
   },
   {
-    source: 'comikuro',
-    // comikuro.to URLs are slug-based:
-    //   - title page:   https://comikuro.to/manga/{slug}
-    //   - reader page:  https://comikuro.to/read/{chapter_hid}
-    // The slug ("horimiya") is the stable identifier for the series.
-    // Reader URLs use a separate hid we don't expose to callers — only
-    // the /manga/ form gets canonicalised here.
+    source: 'mangakatana',
+    // /manga/{slug}.{id}[/c{N}] — the numeric id is part of the identifier.
     match: (u) =>
-      /^https?:\/\/(www\.)?comikuro\.to\/manga\/[a-z0-9_-]+/i.test(u),
+      /^https?:\/\/(www\.)?mangakatana\.com\/manga\/[a-z0-9_-]+\.\d+/i.test(u),
     extract: (u) => {
-      const m = u.match(/\/manga\/([a-z0-9_-]+)/i);
-      if (!m) return null;
-      const slug = m[1];
-      if (slug.length < 1 || slug.length > 200) return null;
-      return { source: 'comikuro', source_id: slug };
+      const m = u.match(/\/manga\/([a-z0-9_-]+\.\d+)/i);
+      return m ? { source: 'mangakatana', source_id: m[1].toLowerCase() } : null;
     },
-    build: (slug) => `https://comikuro.to/manga/${slug}`,
+    build: (id) => `https://mangakatana.com/manga/${id}`,
+  },
+  {
+    source: 'dynasty',
+    // Only /series/{permalink}; /chapters/{permalink} doesn't name its series.
+    match: (u) =>
+      /^https?:\/\/(www\.)?dynasty-scans\.com\/series\/[a-z0-9_]+/i.test(u),
+    extract: (u) => {
+      const m = u.match(/\/series\/([a-z0-9_]+)/i);
+      return m ? { source: 'dynasty', source_id: m[1].toLowerCase() } : null;
+    },
+    build: (id) => `https://dynasty-scans.com/series/${id}`,
+  },
+  {
+    source: 'atsumaru',
+    // /manga/{id} and /read/{id}/{chapterId}. Ids are case-sensitive.
+    match: (u) =>
+      /^https?:\/\/(www\.)?atsu\.moe\/(manga|read)\/[a-z0-9_-]+/i.test(u),
+    extract: (u) => {
+      const m = u.match(/\/(?:manga|read)\/([a-z0-9_-]+)/i);
+      return m ? { source: 'atsumaru', source_id: m[1] } : null;
+    },
+    build: (id) => `https://atsu.moe/manga/${id}`,
   },
   {
     source: 'mangadotnet',
@@ -191,14 +187,15 @@ const PARSERS = [
   },
   {
     source: 'comixto',
-    // comix.to URLs come in two shapes:
-    //   - title page:    https://comix.to/title/{hid}-{seo-slug}
-    //   - chapter page:  https://comix.to/title/{hid}-{seo-slug}/{chapter-id}-chapter-N
+    // The site moved from comix.to to comix.li (mirrors: .st, .ws, .name).
+    // URLs come in two shapes:
+    //   - title page:    https://comix.li/title/{hid}-{seo-slug}
+    //   - chapter page:  https://comix.li/title/{hid}-{seo-slug}/{chapter-id}-chapter-N
     // Both encode the series hid as the first dash-separated segment after
     // /title/. We extract just that — the seo-slug rots when the title is
     // edited, but the hid is stable.
     match: (u) =>
-      /^https?:\/\/(www\.)?comix\.to\/title\/[a-z0-9]{3,10}([-/].*)?$/i.test(u),
+      /^https?:\/\/(www\.)?comix\.(to|li|st|ws|name)\/title\/[a-z0-9]{3,10}([-/].*)?$/i.test(u),
     extract: (u) => {
       const m = u.match(/\/title\/([a-z0-9]{3,10})(?:[-/]|$)/i);
       if (!m) return null;
@@ -206,7 +203,7 @@ const PARSERS = [
       if (!COMIXTO_HID.test(id)) return null;
       return { source: 'comixto', source_id: id };
     },
-    build: (id) => `https://comix.to/title/${id}`,
+    build: (id) => `https://comix.li/title/${id}`,
   },
 ];
 

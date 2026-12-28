@@ -17,13 +17,14 @@ const LINKAGE_COLUMNS = {
   mangadex:     'mangadex_id',
   comixto:      'comixto_id',
   mangakakalot: 'mangakakalot_id',
-  mangafire:    'mangafire_id',
   weebcentral:  'weebcentral_id',
   mangaball:    'mangaball_id',
   mangataro:    'mangataro_id',
   mangadotnet:  'mangadotnet_id',
-  comikuro:     'comikuro_id',
   natomanga:    'natomanga_id',
+  mangakatana:  'mangakatana_id',
+  dynasty:      'dynasty_id',
+  atsumaru:     'atsumaru_id',
 };
 
 /**
@@ -369,14 +370,16 @@ router.post('/manga/:id/source-urls', asyncWrapper(async (req, res) => {
         error: 'URL does not match any known source pattern',
         accepted: [
         'https://mangadex.org/title/{uuid}',
-        'https://comix.to/title/{hid}',
+        'https://comix.li/title/{hid}',
         'https://www.mangakakalot.gg/manga/{slug}',
-        'https://mangafire.to/manga/{slug}.{hid}',
         'https://weebcentral.com/series/{ULID}',
-        'https://mangaball.net/title-detail/{slug}-{ObjectId}/',
+        'https://mangaball.net/title-detail/{ObjectId}-{slug}',
         'https://mangataro.org/manga/{slug}',
         'https://mangadot.net/manga/{id}',
-        'https://comikuro.to/manga/{slug}',
+        'https://www.natomanga.com/manga/{slug}',
+        'https://mangakatana.com/manga/{slug}.{id}',
+        'https://dynasty-scans.com/series/{slug}',
+        'https://atsu.moe/manga/{id}',
       ],
       });
     }
@@ -427,14 +430,16 @@ router.patch('/manga/:id/source-urls/:urlId', asyncWrapper(async (req, res) => {
         error: 'URL does not match any known source pattern',
         accepted: [
         'https://mangadex.org/title/{uuid}',
-        'https://comix.to/title/{hid}',
+        'https://comix.li/title/{hid}',
         'https://www.mangakakalot.gg/manga/{slug}',
-        'https://mangafire.to/manga/{slug}.{hid}',
         'https://weebcentral.com/series/{ULID}',
-        'https://mangaball.net/title-detail/{slug}-{ObjectId}/',
+        'https://mangaball.net/title-detail/{ObjectId}-{slug}',
         'https://mangataro.org/manga/{slug}',
         'https://mangadot.net/manga/{id}',
-        'https://comikuro.to/manga/{slug}',
+        'https://www.natomanga.com/manga/{slug}',
+        'https://mangakatana.com/manga/{slug}.{id}',
+        'https://dynasty-scans.com/series/{slug}',
+        'https://atsu.moe/manga/{id}',
       ],
       });
     }

@@ -1831,15 +1831,16 @@ function SourceUrlsModal({ manga, onClose }) {
           <p className="settings-hint" style={{ marginTop: 6 }}>
             Recognised:{' '}
             <code>https://mangadex.org/title/&#123;uuid&#125;</code> ·{' '}
-            <code>https://comix.to/title/&#123;hid&#125;</code> ·{' '}
+            <code>https://comix.li/title/&#123;hid&#125;</code> ·{' '}
             <code>https://www.mangakakalot.gg/manga/&#123;slug&#125;</code> ·{' '}
-            <code>https://mangafire.to/manga/&#123;slug&#125;.&#123;hid&#125;</code> ·{' '}
             <code>https://weebcentral.com/series/&#123;ULID&#125;</code> ·{' '}
-            <code>https://mangaball.net/title-detail/&#123;slug&#125;-&#123;ObjectId&#125;/</code> ·{' '}
+            <code>https://mangaball.net/title-detail/&#123;ObjectId&#125;-&#123;slug&#125;</code> ·{' '}
             <code>https://mangataro.org/manga/&#123;slug&#125;</code> ·{' '}
             <code>https://mangadot.net/manga/&#123;id&#125;</code> ·{' '}
-            <code>https://comikuro.to/manga/&#123;slug&#125;</code> ·{' '}
-            <code>https://www.natomanga.com/manga/&#123;slug&#125;</code>.
+            <code>https://www.natomanga.com/manga/&#123;slug&#125;</code> ·{' '}
+            <code>https://mangakatana.com/manga/&#123;slug&#125;.&#123;id&#125;</code> ·{' '}
+            <code>https://dynasty-scans.com/series/&#123;slug&#125;</code> ·{' '}
+            <code>https://atsu.moe/manga/&#123;id&#125;</code>.
           </p>
 
           <div style={{

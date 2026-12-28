@@ -1,13 +1,14 @@
 const mangadex     = require('./mangadex');
 const comixto      = require('./comixto');
 const mangakakalot = require('./mangakakalot');
-const mangafire    = require('./mangafire');
 const weebcentral  = require('./weebcentral');
 const mangaball    = require('./mangaball');
 const mangataro    = require('./mangataro');
 const mangadotnet  = require('./mangadotnet');
-const comikuro     = require('./comikuro');
 const natomanga    = require('./natomanga');
+const mangakatana  = require('./mangakatana');
+const dynasty      = require('./dynasty');
+const atsumaru     = require('./atsumaru');
 
 // Registry of available third-party download sources. Look up an adapter by
 // its string id; throws if the id is unknown so callers can map that to a
@@ -16,13 +17,14 @@ const SOURCES = {
   [mangadex.id]:     mangadex,
   [comixto.id]:      comixto,
   [mangakakalot.id]: mangakakalot,
-  [mangafire.id]:    mangafire,
   [weebcentral.id]:  weebcentral,
   [mangaball.id]:    mangaball,
   [mangataro.id]:    mangataro,
   [mangadotnet.id]:  mangadotnet,
-  [comikuro.id]:     comikuro,
   [natomanga.id]:    natomanga,
+  [mangakatana.id]:  mangakatana,
+  [dynasty.id]:      dynasty,
+  [atsumaru.id]:     atsumaru,
 };
 
 function getSource(id) {

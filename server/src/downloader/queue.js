@@ -240,13 +240,14 @@ function sourceColumn(source) {
     case 'mangadex':     return 'mangadex_id';
     case 'comixto':      return 'comixto_id';
     case 'mangakakalot': return 'mangakakalot_id';
-    case 'mangafire':    return 'mangafire_id';
     case 'weebcentral':  return 'weebcentral_id';
     case 'mangaball':    return 'mangaball_id';
     case 'mangataro':    return 'mangataro_id';
     case 'mangadotnet':  return 'mangadotnet_id';
-    case 'comikuro':     return 'comikuro_id';
     case 'natomanga':    return 'natomanga_id';
+    case 'mangakatana':  return 'mangakatana_id';
+    case 'dynasty':      return 'dynasty_id';
+    case 'atsumaru':     return 'atsumaru_id';
     default:             return null;
   }
 }

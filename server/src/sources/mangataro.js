@@ -54,6 +54,10 @@ const REQUEST_INTERVAL_MS = 250;
 const _pacer = createPacer(REQUEST_INTERVAL_MS);
 // slug → numeric manga_id. Populated by getMangaIdForSlug() on first use.
 const _slugIdCache = new Map();
+// Site clock minus local clock, refreshed from every response's Date header.
+// The chapter-list token is rejected ("Invalid request") when its timestamp is
+// a few minutes off, so a host with a drifting clock would otherwise fail.
+let _clockOffsetMs = 0;
 
 async function pacedFetch(url, options = {}) {
   await _pacer.wait();
@@ -68,6 +72,8 @@ async function pacedFetch(url, options = {}) {
       ...(options.headers || {}),
     },
   });
+  const serverTime = Date.parse(resp.headers.get('date'));
+  if (Number.isFinite(serverTime)) _clockOffsetMs = serverTime - Date.now();
   return resp;
 }
 
@@ -102,8 +108,9 @@ async function htmlGet(url) {
  * request so the freshly-paced fetch never trips the staleness check.
  */
 function generateToken() {
-  const timestamp = Math.floor(Date.now() / 1000);
-  const hour = new Date().toISOString().slice(0, 13).replace(/[-T:]/g, '');
+  const now = Date.now() + _clockOffsetMs;
+  const timestamp = Math.floor(now / 1000);
+  const hour = new Date(now).toISOString().slice(0, 13).replace(/[-T:]/g, '');
   const secret = 'mng_ch_' + hour;
   const token = crypto.createHash('md5').update(timestamp + secret).digest('hex').substring(0, 16);
   return { token, timestamp };

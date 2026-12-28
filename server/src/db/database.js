@@ -209,13 +209,16 @@ function migrate(db) {
   addColumnIfMissing(db, 'manga',     'mangadex_id',       'TEXT');
   addColumnIfMissing(db, 'manga',     'comixto_id',        'TEXT');
   addColumnIfMissing(db, 'manga',     'mangakakalot_id',   'TEXT');
-  addColumnIfMissing(db, 'manga',     'mangafire_id',      'TEXT');
+  addColumnIfMissing(db, 'manga',     'mangafire_id',      'TEXT'); // source removed 2026-12; column kept
   addColumnIfMissing(db, 'manga',     'weebcentral_id',    'TEXT');
   addColumnIfMissing(db, 'manga',     'mangaball_id',      'TEXT');
   addColumnIfMissing(db, 'manga',     'mangataro_id',      'TEXT');
   addColumnIfMissing(db, 'manga',     'mangadotnet_id',    'TEXT');
-  addColumnIfMissing(db, 'manga',     'comikuro_id',       'TEXT');
+  addColumnIfMissing(db, 'manga',     'comikuro_id',       'TEXT'); // source removed 2026-12; column kept
   addColumnIfMissing(db, 'manga',     'natomanga_id',      'TEXT');
+  addColumnIfMissing(db, 'manga',     'mangakatana_id',    'TEXT');
+  addColumnIfMissing(db, 'manga',     'dynasty_id',        'TEXT');
+  addColumnIfMissing(db, 'manga',     'atsumaru_id',       'TEXT');
   addColumnIfMissing(db, 'manga',     'anilist_cover',     'TEXT');
   addColumnIfMissing(db, 'manga',     'original_cover',    'TEXT');
   addColumnIfMissing(db, 'manga',     'mal_cover',         'TEXT');

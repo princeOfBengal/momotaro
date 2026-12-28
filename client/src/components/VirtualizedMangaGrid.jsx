@@ -29,6 +29,8 @@ const DEFAULT_END_REACHED_THRESHOLD = 3;
 //                            within `endReachedThreshold` rows of the end.
 //                            Fires at most once per `items.length` change.
 //   endReachedThreshold    — defaults to 3 rows
+//   libraryNames           — optional Map of library id → name; when given,
+//                            each card is labelled with its library
 //   renderEmpty            — optional fallback when `items.length === 0`
 //
 // CSS variables read from the wrapper's computed style (cascaded from
@@ -40,6 +42,7 @@ export default function VirtualizedMangaGrid({
   scrollElementRef,
   onEndReached,
   endReachedThreshold = DEFAULT_END_REACHED_THRESHOLD,
+  libraryNames,
 }) {
   const wrapperRef = useRef(null);
   const { cols, gap, containerWidth } = useGridColumnCount(wrapperRef);
@@ -120,7 +123,7 @@ export default function VirtualizedMangaGrid({
           >
             {rowItems.map(m => (
               <Link key={m.id} to={`/manga/${m.id}`} className="virt-grid-cell">
-                <MangaCard manga={m} />
+                <MangaCard manga={m} libraryName={libraryNames?.get(m.library_id)} />
               </Link>
             ))}
           </div>

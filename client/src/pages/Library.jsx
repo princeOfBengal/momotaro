@@ -5,6 +5,7 @@ import AppSidebar from '../components/AppSidebar';
 import VirtualizedMangaGrid from '../components/VirtualizedMangaGrid';
 import LetterJumpRail from '../components/LetterJumpRail';
 import { useScrollPosition } from '../hooks/useScrollPosition';
+import { useLibraryNames } from '../hooks/useLibraryNames';
 import { useConnectivity } from '../context/ConnectivityContext';
 import { useUserPref } from '../context/PreferencesContext';
 import { appendUnique, browseCountKey as makeBrowseCountKey, shouldPersistDepth, rehydrateTarget, getSnapshot, putSnapshot } from './libraryPagination';
@@ -139,6 +140,9 @@ export default function Library() {
   const [readingLists, setReadingLists] = useState([]);
   const [activeList, setActiveList] = useState(location.state?.list ?? null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // Cards are labelled with their library only while viewing All Libraries.
+  const allLibraryNames = useLibraryNames(libraries);
+  const cardLibraryNames = activeLibrary === null && activeList === null ? allLibraryNames : null;
 
   // Pagination state for the BROWSE grid.
   const [nextCursor, setNextCursor] = useState(null);
@@ -680,6 +684,7 @@ export default function Library() {
                       items={searchResults}
                       scrollElementRef={libraryMainRef}
                       onEndReached={searchHasMore ? loadMoreSearch : undefined}
+                      libraryNames={cardLibraryNames}
                     />
                     {searchHasMore && (
                       <div className="library-load-more" aria-live="polite">
@@ -779,6 +784,7 @@ export default function Library() {
                     items={manga}
                     scrollElementRef={libraryMainRef}
                     onEndReached={hasMore ? loadMore : undefined}
+                    libraryNames={cardLibraryNames}
                   />
                   {hasMore && (
                     <div className="library-load-more" aria-live="polite">

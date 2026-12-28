@@ -2,7 +2,8 @@ import React from 'react';
 import { api } from '../api/client';
 import './MangaCard.css';
 
-function MangaCardImpl({ manga }) {
+// `libraryName` is optional; callers pass it only in the All Libraries scope.
+function MangaCardImpl({ manga, libraryName }) {
   const coverUrl = manga.cover_url || api.thumbnailUrl(manga.cover_image);
 
   const statusColors = {
@@ -49,13 +50,23 @@ function MangaCardImpl({ manga }) {
       </div>
       <div className="manga-card-info">
         <p className="manga-card-title">{manga.title}</p>
-        {manga.year && <p className="manga-card-year">{manga.year}</p>}
+        {(manga.year || libraryName) && (
+          <div className="manga-card-meta">
+            {manga.year && <span className="manga-card-year">{manga.year}</span>}
+            {libraryName && (
+              <span className="manga-card-library" title={`Library: ${libraryName}`}>
+                {libraryName}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
 const MangaCard = React.memo(MangaCardImpl, (prev, next) => {
+  if (prev.libraryName !== next.libraryName) return false;
   const a = prev.manga;
   const b = next.manga;
   if (a === b) return true;

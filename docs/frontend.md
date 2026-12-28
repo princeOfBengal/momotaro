@@ -314,15 +314,16 @@ The "Momotaro" logo (`/logo.png`) appears in the navbar of every page as a `<Lin
 
 ### `MangaCard`
 
-The grid tile rendered by Library and by Home's search-results view. Reads only `cover_url` (with `cover_image` as fallback for legacy callers), `title`, `year`, `score`, and `status` off the row.
+The grid tile rendered by Library and by Home's search-results view. Reads only `cover_url` (with `cover_image` as fallback for legacy callers), `title`, `year`, `score`, and `status` off the row, plus an optional `libraryName` prop.
 
 - Cover image (thumbnail URL) with a colour-coded **status badge** (top-left, hidden when `status` is missing or `UNKNOWN`) and an AniList/MAL **score badge** (bottom-right, ★ + 1-decimal, hidden when `score` is null)
 - Title (clamped to 2 lines)
 - Year (when present)
+- **Library label** beside the year, shown only when `libraryName` is passed. Library passes it when neither a library nor a reading list is selected, and Home passes it for its search results. The `useLibraryNames` hook maps each row's `library_id` to a name and returns null with fewer than two libraries, so single-library setups show no label. Offline sessions have no library list and show no label either.
 
 **Performance hints** — the cover `<img>` carries `width={300}` / `height={450}` (matching the 2:3 aspect of generated thumbnails), `loading="lazy"`, `decoding="async"`, and `draggable={false}`. The width/height attributes are a layout hint only — CSS `width: 100%; height: 100%; object-fit: cover` still drives painted size. Together with `content-visibility: auto` on `.manga-card` (see *Library Loading & error UX* above), this keeps long grids cheap to scroll and eliminates layout shift as covers stream in.
 
-**Memoization** — the component is wrapped in `React.memo` with a custom equality check that compares only the slim row fields the card actually renders (`id`, `title`, `year`, `score`, `status`, `cover_image`, `cover_url`). Library renders the entire grid up front (potentially thousands of cards), so without memoization any sibling state change — opening a sidebar drawer, focusing the search input, sort changes, refetch settling — re-renders every card, which on mobile is heavy enough to cause a perceived freeze. The custom comparator avoids the per-render allocation footprint of the default shallow check and ignores fields that aren't part of the rendered output.
+**Memoization** — the component is wrapped in `React.memo` with a custom equality check that compares only the slim row fields the card actually renders (`id`, `title`, `year`, `score`, `status`, `cover_image`, `cover_url`) and `libraryName`. Library renders the entire grid up front (potentially thousands of cards), so without memoization any sibling state change — opening a sidebar drawer, focusing the search input, sort changes, refetch settling — re-renders every card, which on mobile is heavy enough to cause a perceived freeze. The custom comparator avoids the per-render allocation footprint of the default shallow check and ignores fields that aren't part of the rendered output.
 
 ### `ReaderPaged` / `ReaderScroll` / `ReaderControls`
 

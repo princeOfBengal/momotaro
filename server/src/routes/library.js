@@ -37,6 +37,7 @@ const LIBRARY_LIST_COLUMNS = [
   'm.cover_image',
   'm.cover_updated_at',
   'm.updated_at',
+  'm.library_id',
 ].join(', ');
 
 // Map a thin row to the response shape the client expects. `genres` is
@@ -51,6 +52,7 @@ function toListingRow(m) {
     status:      m.status,
     cover_image: m.cover_image,
     updated_at:  m.updated_at,
+    library_id:  m.library_id,
     cover_url:   m.cover_image ? thumbnailUrl(m.cover_image, m.cover_updated_at) : null,
   };
 }

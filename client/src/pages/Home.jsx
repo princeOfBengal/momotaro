@@ -4,6 +4,7 @@ import { api } from '../api/client';
 import Ribbon from '../components/Ribbon';
 import AppSidebar from '../components/AppSidebar';
 import { useUserPref } from '../context/PreferencesContext';
+import { useLibraryNames } from '../hooks/useLibraryNames';
 // MangaCard is also statically imported by Library, so it lives in the main
 // chunk regardless — no benefit to lazy-loading it here.
 import MangaCard from '../components/MangaCard';
@@ -359,6 +360,7 @@ export default function Home() {
   // page; here every selection navigates the user over to /library with
   // the chosen filter pre-applied via React Router location state.
   const [libraries, setLibraries] = useState([]);
+  const libraryNames = useLibraryNames(libraries);
   const [readingLists, setReadingLists] = useState([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -658,7 +660,7 @@ export default function Home() {
                   <div className="manga-grid">
                     {searchResults.map(m => (
                       <Link key={m.id} to={`/manga/${m.id}`}>
-                        <MangaCard manga={m} />
+                        <MangaCard manga={m} libraryName={libraryNames?.get(m.library_id)} />
                       </Link>
                     ))}
                   </div>

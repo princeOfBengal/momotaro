@@ -2,7 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
 const { getDb } = require('../db/database');
-const { parseChapterInfo, detectExtraLabels, getChapterPages, detectChapterType } = require('./chapterParser');
+const { parseEntryName, detectExtraLabels, getChapterPages, detectChapterType } = require('./chapterParser');
+const { classifySeries } = require('./entryClassifier');
 const { generateThumbnail } = require('./thumbnailGenerator');
 const { thumbnailPath, ensureShardDir } = require('./thumbnailPaths');
 const { findLocalMetadata } = require('./localMetadata');
@@ -540,19 +541,24 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
     JSON.stringify([number, numberEnd, volume, volumeEnd, extra]);
   const previousKeys = new Set(dbChapters.map(c =>
     chapterKey(c.number, c.number_end, c.volume, c.volume_end, c.extra_label)));
-  const isNewChapter = (number, numberEnd, volume, volumeEnd, extra) => {
+  const isNewChapter = ({ chapter: number, chapterEnd: numberEnd, volume, volumeEnd, bareChapter }, extra) => {
     // No previous chapters means this is the initial add, not an update.
     if (dbChapters.length === 0) return false;
     // Unnumbered entries can't be matched up, so require more of them.
     if (number === null && volume === null) {
       const before = dbChapters.filter(c => c.number === null && c.volume === null).length;
       const now = chapterEntries.filter(entry => {
-        const info = parseChapterInfo(entry);
+        const info = parseEntryName(entry);
         return info.chapter === null && info.volume === null;
       }).length;
       return now > before;
     }
     if (previousKeys.has(chapterKey(number, numberEnd, volume, volumeEnd, extra))) return false;
+    // An unprefixed number may have been stored as a volume (entryClassifier.js),
+    // and this entry's pages haven't been counted yet.
+    if (bareChapter && previousKeys.has(volume === null
+      ? chapterKey(null, null, number, numberEnd, extra)
+      : chapterKey(null, null, volume, volumeEnd, extra))) return false;
     // A rename that only adds or drops the volume ("Ch 5" → "Vol 2 Ch 5").
     return !stale.some(c => number !== null && c.number === number && c.number_end === numberEnd
       && c.extra_label === extra && (c.volume === null || volume === null));
@@ -568,7 +574,10 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
       currentMtime = Math.floor(fs.statSync(chapterPath).mtimeMs / 1000);
     } catch { /* non-critical */ }
 
-    const { chapter: number, chapterEnd: numberEnd, volume, volumeEnd } = parseChapterInfo(name);
+    // What the name says. classifySeries settles volume vs chapter below, once
+    // every entry's page count is known.
+    const parsed = parseEntryName(name);
+    const { chapter: number, chapterEnd: numberEnd, volume, volumeEnd } = parsed;
     const extraLabel = extraLabels.get(name) ?? null;
 
     const existingChapter = db.prepare(
@@ -589,7 +598,7 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
       // would no longer see the chapter as new. A series' first 24 hours count
       // as its initial add, since a new series often downloads chapter by
       // chapter (the backfill in database.js applies the same rule).
-      if (isNewChapter(number, numberEnd, volume, volumeEnd, extraLabel)) {
+      if (isNewChapter(parsed, extraLabel)) {
         db.prepare(`
           UPDATE manga SET chapters_added_at = unixepoch()
           WHERE id = ? AND unixepoch() > created_at + 86400
@@ -597,8 +606,10 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
       }
     } else {
       chapterId = existingChapter.id;
-      db.prepare('UPDATE chapters SET path = ?, type = ?, number = ?, number_end = ?, volume = ?, volume_end = ?, extra_label = ? WHERE id = ?')
-        .run(chapterPath, type, number, numberEnd, volume, volumeEnd, extraLabel, chapterId);
+      // Numbers are left to classifySeries, so a detected volume doesn't turn
+      // back into a chapter for the length of the scan.
+      db.prepare('UPDATE chapters SET path = ?, type = ?, extra_label = ? WHERE id = ?')
+        .run(chapterPath, type, extraLabel, chapterId);
 
       if (
         currentMtime !== null &&
@@ -668,6 +679,8 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
       }
     }
   }
+
+  classifySeries(db, mangaId);
 
   // Roll up chapter stats to the manga row in a single query.
   // In bulk library scans this is skipped in favour of one grouped UPDATE over

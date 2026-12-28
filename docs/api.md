@@ -196,10 +196,10 @@ Response shape:
 | GET | `/api/library` | List manga (supports `?search=`, `?sort=`, `?library_id=`, `?status=`, `?limit=`, `?cursor=`, `?seek=`) |
 | GET | `/api/library/letters` | First-letter buckets (`#`, `A`..`Z`) that have titles in scope, for the A–Z quick-jump rail. Honours `?library_id=` (else All-Libraries `show_in_all`). See [Quick-jump letters](#quick-jump-letters-seek--apilibraryletters) |
 | GET | `/api/manga/:id` | Get single manga with chapters and progress |
-| GET | `/api/manga/:id/info` | Get filesystem info computed on demand: path, chapter count, folder size in MB, `track_volumes`, and missing-chapter / missing-volume gap lists |
+| GET | `/api/manga/:id/info` | Get filesystem info computed on demand: path, chapter and volume counts, folder size in MB, and missing-chapter / missing-volume gap lists |
 | GET | `/api/manga/:id/offline-package` | Batched payload for the offline downloader — `{ manga, chapters, server_updated_at, fetched_at }`. Used by `queueSeries` (one round-trip per series instead of two) and `refreshOfflineSnapshot` (stale-copy detection). The chapter rows alias `file_mtime AS updated_at` because `chapters` has no literal `updated_at` column. See [offline.md § Server endpoint](./offline.md#server-endpoint). |
 | GET | `/api/manga/:id/similar` | _Discover Similar Manga_ — other manga sharing **≥ 75 %** of this manga's tags (genres) whose average rating clears a threshold. See [Discover Similar Manga](#discover-similar-manga-get-apimangaidsimilar) below. |
-| PATCH | `/api/manga/:id` | Update user-editable manga fields. Body accepts any subset of `{ track_volumes?, title?, author?, genres? }`. `track_volumes` is coerced to 0/1; an empty `title` returns 400; `author = ""` clears the field; `genres` must be an array of strings (non-strings/empties are dropped). The triggers on `manga` keep `manga_fts` and `manga_genres` in sync automatically when `title`/`author`/`genres` change. |
+| PATCH | `/api/manga/:id` | Update user-editable manga fields. Body accepts any subset of `{ title?, author?, genres? }`. An empty `title` returns 400; `author = ""` clears the field; `genres` must be an array of strings (non-strings/empties are dropped). The triggers on `manga` keep `manga_fts` and `manga_genres` in sync automatically when `title`/`author`/`genres` change. |
 | GET  | `/api/manga/:id/thumbnail-options` | List all thumbnail choices: anilist, original, history, chapter first pages (each annotated with its pre-generated cover when available) |
 | POST | `/api/manga/:id/set-thumbnail` | Set thumbnail from a page `{ page_id }` or saved file `{ saved_filename }` |
 | POST | `/api/manga/:id/generate-chapter-covers` | Render a 300×430 WebP from the first page of every chapter and save each into `thumbnail_history` (idempotent per chapter); does not change the active cover |
@@ -320,7 +320,7 @@ The Library page's A–Z quick-jump rail anchors the keyset-paginated browse gri
 
 ### Listing row shape
 
-`GET /api/library` and `GET /api/reading-lists/:id/manga` return a **slim** row containing only the columns the grid renders. Heavier metadata fields (`description`, `genres`, `author`, `anilist_id`, `mal_id`, `mangaupdates_id`, `doujinshi_id`, all `*_cover` source columns, `metadata_source`, `track_volumes`, `bytes_on_disk`, `file_count`, etc.) are intentionally omitted. Fetch the full row via `GET /api/manga/:id` when needed.
+`GET /api/library` and `GET /api/reading-lists/:id/manga` return a **slim** row containing only the columns the grid renders. Heavier metadata fields (`description`, `genres`, `author`, `anilist_id`, `mal_id`, `mangaupdates_id`, `doujinshi_id`, all `*_cover` source columns, `metadata_source`, `bytes_on_disk`, `file_count`, etc.) are intentionally omitted. Fetch the full row via `GET /api/manga/:id` when needed.
 
 ```json
 {
@@ -354,7 +354,8 @@ Both `/api/library` and `/api/reading-lists/:id/manga` are cached at two layers:
     "path": "/library/My Manga",
     "file_count": 842,
     "size_mb": 312.47,
-    "track_volumes": false,
+    "chapter_count": 840,
+    "volume_count": 2,
     "missing_chapters": { "count": 2, "numbers": [37, 58], "max": 120, "truncated": false },
     "missing_volumes":  { "count": 0, "numbers": [], "max": 0, "truncated": false }
   }
@@ -365,8 +366,8 @@ This endpoint is computed **on demand** (not from the cached scan-time columns) 
 
 - `file_count` — number of chapter rows for the manga (a chapter folder counts as 1, a single CBZ counts as 1), via `COUNT(*)` on `chapters`.
 - `size_mb` — recursive on-disk size of `manga.path`, computed by an iterative `readdir`/`stat` walk at request time (returns 0 if the folder is missing).
-- `track_volumes` — the manga's flag, so the client knows which axis to display.
-- `missing_chapters` / `missing_volumes` — **gap detection**. Each chapter is bucketed into the integer floor of its `number` / `volume` (so `5.5` still covers chapter 5); the response lists the integers in `[1, max]` with no chapter assigned. **Multi-chapter / multi-volume files are expanded** (via `expandChapterRange`) so a `Ch 10-12` file marks 10, 11, 12 present and a `v17-18` file marks 17, 18 — otherwise the bundled middle/end numbers would be falsely reported missing (and `max` understated). Shape: `{ count, numbers, max, truncated }`, where `numbers` is capped at 500 entries and `truncated` is true when `count` exceeds the cap. Both axes are always returned so the client can re-render if the `track_volumes` toggle changes without another round-trip. (`file_count` stays a per-file count — a range file is one file on disk.)
+- `chapter_count` / `volume_count` — `file_count` split by what each file is (see [scanner.md § Volume or chapter](./scanner.md#volume-or-chapter)).
+- `missing_chapters` / `missing_volumes` — **gap detection**. Each chapter is bucketed into the integer floor of its `number` / `volume` (so `5.5` still covers chapter 5); the response lists the integers in `[1, max]` with no chapter assigned. **Multi-chapter / multi-volume files are expanded** (via `expandChapterRange`) so a `Ch 10-12` file marks 10, 11, 12 present and a `v17-18` file marks 17, 18 — otherwise the bundled middle/end numbers would be falsely reported missing (and `max` understated). Shape: `{ count, numbers, max, truncated }`, where `numbers` is capped at 500 entries and `truncated` is true when `count` exceeds the cap. Both axes are always returned; the client shows the ones the series has files for. When a series also has volume files, the chapter check starts at its lowest-numbered chapter instead of 1, since earlier chapters are most likely inside the volumes. (`file_count` stays a per-file count — a range file is one file on disk.)
 
 ### `GET /api/manga/:id/thumbnail-options` response
 
@@ -1117,7 +1118,6 @@ Name checks ignore case on every platform. The archive folder is `metadata/` unl
   "continue_reading": [
     {
       "id": 5, "title": "...", "cover_url": "/thumbnails/...",
-      "track_volumes": 0,
       "current_chapter_id": 42,
       "current_chapter": { "id": 42, "folder_name": "...", "number": 14, "volume": null, "extra_label": null },
       "current_page": 5,
@@ -1134,7 +1134,7 @@ Name checks ignore case on every platform. The archive folder is `metadata/` unl
   ],
   "art_gallery": [
     {
-      "id": 12, "manga_id": 5, "manga_title": "...", "track_volumes": 0,
+      "id": 12, "manga_id": 5, "manga_title": "...",
       "chapter_id": 42, "chapter_folder_name": "Chapter 14",
       "chapter_number": 14, "chapter_volume": null,
       "page_id": 412, "page_index": 6,
@@ -1374,7 +1374,7 @@ across restarts.
 | POST | `/api/admin/cleanup-data` | **Async** — returns `202`. Deletes files in the data folder that the database no longer uses and fixes broken links in the database. `409` during a library scan. See [Data Folder Cleanup](#data-folder-cleanup). |
 | GET | `/api/admin/cleanup-data/status` | Status companion for the cleanup-data runner |
 | GET | `/api/admin/tasks/list` | Snapshot of every long-running admin task currently in the in-process registry (vacuum, cache wipe, reset thumbnails, regenerate, per-manga / per-library optimize). Powers the [`AdminTaskBanner`](../client/src/components/AdminTaskBanner.jsx). |
-| GET | `/api/admin/export-series-list` | Download a CSV listing every manga (`Library, Series Name (AniList/MAL/MangaUpdates/Doujinshi), Folder path, # chapters, # volumes, Author`). Per-source title cells are read from the on-disk per-source metadata cache — never re-pings any upstream. `Content-Disposition: attachment; filename="momotaro-series-list-<date>.csv"`. Fetched via `_adminDownload` for the same reason as `/admin/export-config`. |
+| GET | `/api/admin/export-series-list` | Download a CSV listing every manga (`Library, Series Name (AniList/MAL/MangaUpdates/Doujinshi), Folder path, # chapters, # volumes, Author`). The two counts are chapter files and volume files. Per-source title cells are read from the on-disk per-source metadata cache — never re-pings any upstream. `Content-Disposition: attachment; filename="momotaro-series-list-<date>.csv"`. Fetched via `_adminDownload` for the same reason as `/admin/export-config`. |
 | GET | `/api/admin/logs` | Return the in-memory system log buffer as JSON |
 | GET | `/api/admin/logs/export` | Download the log buffer as a plain-text `.txt` file. Fetched via `_adminDownload` for the same reason as `/admin/export-config`. |
 

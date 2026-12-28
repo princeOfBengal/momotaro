@@ -103,8 +103,6 @@ The server searches AniList by the manga's folder name / title, picks the best m
 - `author` — extracted from the AniList `staff` edges (see below). Subject to the same display-priority guard.
 - `anilist_cover` — downloaded to `<mangaId>_anilist.webp`. The active `<mangaId>.webp` is then re-resolved by the cover-priority resolver, which respects `cover_user_set` and falls through `anilist > mal > mangaupdates > doujinshi > original`.
 
-`track_volumes` is **not** populated by the metadata fetch path — it is a per-manga toggle the user controls via `PATCH /api/manga/:id` (Settings on MangaDetail). It affects how the reader labels chapters and how progress is reported to AniList.
-
 Every successful by-ID or search response is also written to a per-source JSON cache file at `data/metadata-cache/anilist/<id>.json`. The Export Metadata flow reads these cache files instead of re-pinging AniList.
 
 ### Author Extraction from Staff
@@ -143,22 +141,23 @@ Logic in [server/src/routes/progress.js](../server/src/routes/progress.js) → `
 1. Look up `anilist_token` and `anilist_user_id` from `user_anilist_sessions` for the owning `user_id` — skip if that user hasn't linked AniList
 2. Check `manga.anilist_id` — skip if no AniList match
 3. Skip if `completedChapters` is empty
-4. Compute the **highest** completed chapter AND volume in one query —
-   `MAX(COALESCE(number_end, number))` and `MAX(COALESCE(volume_end, volume))`.
-   The `COALESCE(*_end, *)` is what makes **multi-chapter / multi-volume files**
-   report correctly: finishing a `v17-18.cbz` pushes volume **18** (the end of
-   the range), not 17. This is intentionally the *furthest read* integer, **not**
-   a contiguous 1..N count — marking a later chapter complete reports that number
+4. Compute the **highest** completed chapter and volume in one query, using the
+   end of a range (`COALESCE(*_end, *)`): finishing `v17-18.cbz` reports volume
+   **18**, not 17. This is intentionally the *furthest read* integer, **not** a
+   contiguous 1..N count — marking a later chapter complete reports that number
    even if earlier ones are unmarked, matching how AniList models progress. Do
    not "fix" it into a contiguous walk.
-5. **Send both axes when known.** AniList stores chapter (`progress`) and volume
-   (`progressVolumes`) progress independently, so a combined `Vol 17-18 Ch
-   150-160` read writes both fields accurate in a single `saveMediaListEntry`
-   mutation: `{ chapters: 160, volumes: 18 }`. `track_volumes` no longer decides
-   *which* field is sent — it only governs the COMPLETED threshold and the
-   count-fallback axis (step 6).
-6. If **neither** axis has a numbered entry, fall back to `completedChapters.length`
-   on the primary axis (`volumes` when `track_volumes = 1`, else `chapters`).
+5. **Each file reports on the axis it is** (see [scanner.md § Volume or
+   chapter](./scanner.md#volume-or-chapter)); AniList stores chapter (`progress`)
+   and volume (`progressVolumes`) progress independently:
+   - volume file (`Vol 3`, or `03.cbz` detected as a volume) → `volumes` only
+   - chapter file (`Ch 15`, `Vol 3 Ch 15`) → `chapters` only; reading one chapter
+     doesn't mean its volume is finished
+   - whole volume that lists its chapters (`Vol 1 Ch 1-8`) → both
+
+   A series mixing both kinds sends both numbers. An axis with nothing read is
+   left out, so its value on AniList isn't touched.
+6. If nothing read has a number at all, `chapters` is the count of files read.
 7. Determine status: `COMPLETED` if `completedChapters.length >= totalChapters`, else `CURRENT`
 8. Call `saveMediaListEntry(token, anilistId, status, progressArg)` where
    `progressArg` carries whichever of `{ chapters, volumes }` are non-null.
@@ -194,12 +193,3 @@ All in `server/src/metadata/anilist.js`:
 | `getViewer(token)` | `Viewer` | Get logged-in user profile |
 
 All media queries use the shared `MEDIA_FIELDS` fragment which includes `staff` edges for author extraction.
-
-## `track_volumes` Flag
-
-`manga.track_volumes` is a per-manga toggle the user controls from MangaDetail (it ships PATCH `/api/manga/:id` with `{ track_volumes }`). Defaults to `0`. It is **not** populated by any metadata fetch path — neither AniList, MAL, MangaUpdates, nor Doujinshi.info touches it.
-
-When set to `1`, this flag affects:
-- **UI labels**: "Volume 1" instead of "Chapter 1" in MangaDetail and the reader
-- **Progress sync**: governs the COMPLETED-status threshold and the count-fallback axis. Both `progress` and `progressVolumes` are sent to AniList whenever the data exists (see [Progress Sync](#progress-sync)); `track_volumes` no longer toggles which field is written.
-- **Chapter display**: chapter entries show `Volume N` if only a volume number is parsed

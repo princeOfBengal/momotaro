@@ -269,6 +269,30 @@ Before matching, the parser:
 
 Regression matrix: [server/test/chapterParser.test.js](../server/test/chapterParser.test.js).
 
+### Volume or chapter
+
+Each entry is classified as a volume or a chapter automatically, by [entryClassifier.js](../server/src/scanner/entryClassifier.js). This replaced the per-series *Track as Volumes* toggle.
+
+A name that says what it is (`v03`, `Ch 12`, `Vol 3 Ch 15`) is taken at its word, whatever its length. Names that don't are settled by **pages per number covered**:
+
+| Name | Pages per number | Result |
+|---|---|---|
+| Bare number (`05.cbz`, `Berserk 05.cbz`) | ≥ 110 | volume 5 |
+| | ≤ 80 | chapter 5 |
+| | 81–109, or unknown | whichever most of the folder's clear-cut bare entries are; chapter on a tie |
+| Volume + bare number (`Kaiju No. 8 v01.cbz`) | > 80, and the only entry with that volume | volume 1 — the stray number is dropped |
+| | otherwise (`Vol 1 005`, `Vol 1 006`) | `Vol 1 Ch 5`, a chapter |
+
+If a volume-length bare entry is numbered above 250, the folder is taken to be a webtoon sliced into many small images and all its bare entries stay chapters.
+
+The verdict is stored in the ordinary columns — a volume has `volume` set and `number` NULL — so sorting, statistics, gap detection and offline copies follow it. `scanMangaDirectory` runs `classifySeries` once every entry's page count is known, and `backfillVolumeDetection` in [database.js](../server/src/db/database.js) applies it once to existing libraries on upgrade.
+
+**Counting:** `isVolumeSql` ([utils.js](../server/src/utils.js)) and `isVolumeEntry` ([format.js](../client/src/utils/format.js)) decide what counts as a volume; keep them in step. An entry with a volume and no chapter number is a volume, and so is a volume-length file that lists a chapter range (`Vol 1 Ch 1-8`). Everything else, including unnumbered entries, is a chapter.
+
+**Optimize** renames entries to match (`05.cbz` → `Vol 5.cbz` or `Ch 5.cbz`). A volume recognised only by length is never deduplicated against one named as a volume, so a wrong guess can't delete a chapter.
+
+To override a wrong guess, put `Vol` or `Ch` in the file name. Tests: [server/test/entryClassifier.test.js](../server/test/entryClassifier.test.js).
+
 ### Extra-content labels
 
 Bonus material usually shares its number with a regular entry (`Ch 5` and `Ch 5 Omake` both parse to chapter 5), so `detectExtraLabel(name, seriesName)` in [chapterParser.js](../server/src/scanner/chapterParser.js) tags it separately. Whole-word, case-insensitive keywords map to one canonical label, stored in `chapters.extra_label` and shown in the UI as `Chapter 5 · Omake`:

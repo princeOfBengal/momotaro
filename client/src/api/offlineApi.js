@@ -66,15 +66,9 @@ function mangaRowToApiShape(row) {
     folder_path:      row.folder_path || null,
     library_id:       row.library_id || null,
     chapter_count:    row.chapter_count || 0,
-    // `track_volumes` toggles the chapter-list copy between Chapter / Volume
-    // throughout MangaDetail (section title, stats line, filter placeholder,
-    // formatChapterLabel). Without it the offline view of a volume-tracked
-    // series wrongly renders as chapters. The downloader spreads the full
-    // server payload into IDB so this field is already on the row; just
-    // need to surface it here. Same story for the metadata link fields
-    // (anilist_id / metadata_source / etc.) — they drive the "AniList /
-    // Local / MAL" source badge under the title and the external link.
-    track_volumes:    row.track_volumes ?? 0,
+    // The downloader spreads the full server payload into IDB, so the metadata
+    // link fields are already on the row. They drive the "AniList / Local /
+    // MAL" source badge under the title and the external link.
     metadata_source:  row.metadata_source || null,
     anilist_id:       row.anilist_id     ?? null,
     mal_id:           row.mal_id         ?? null,

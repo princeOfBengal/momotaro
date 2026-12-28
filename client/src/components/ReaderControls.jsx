@@ -112,7 +112,6 @@ export default function ReaderControls({
   const { status: downloadStatus, run: runDownload } = useActionStatus();
 
   const backUrl = mangaId ? `/manga/${mangaId}` : '/';
-  const unitLabel = manga?.track_volumes ? 'Volume' : 'Chapter';
   // Range-aware: a chapter file can span multiple chapters/volumes (e.g. v17-18).
   const volSpan = chapter && chapter.volume != null ? fmtSpan(chapter.volume, chapter.volume_end) : null;
   const numSpan = chapter && chapter.number != null ? fmtSpan(chapter.number, chapter.number_end) : null;
@@ -123,7 +122,7 @@ export default function ReaderControls({
         : volSpan != null
           ? withExtraLabel(`Volume ${volSpan}`, chapter.extra_label)
           : numSpan != null
-            ? withExtraLabel(`${unitLabel} ${numSpan}`, chapter.extra_label)
+            ? withExtraLabel(`Chapter ${numSpan}`, chapter.extra_label)
             : chapter.folder_name;
 
   return (

@@ -17,7 +17,8 @@ import {
   onChange as onDownloaderChange,
   resumeAfterUnlock as downloaderResumeAfterUnlock,
 } from '../../api/downloader';
-import { listOfflineManga, listOfflineChaptersForManga } from '../../api/offlineDb';
+import { listOfflineMangaWithCounts } from '../../api/offlineDb';
+import { formatEntryCounts } from '../../utils/format';
 import {
   isEncryptionEnabled as offlineIsEncryptionEnabled,
   isUnlocked          as offlineIsUnlocked,
@@ -251,21 +252,10 @@ export default function OfflineDownloadsSection() {
   const reload = useCallback(async () => {
     try {
       const [list, joblist] = await Promise.all([
-        listOfflineManga({ sort: 'updated' }),
+        listOfflineMangaWithCounts({ sort: 'updated' }),
         listDownloads(),
       ]);
-      // The offline_manga row doesn't carry a chapter_count — the
-      // canonical figure is the number of downloaded chapter folders
-      // on disk, mirrored by the offline_chapters rows for the series.
-      const enriched = await Promise.all(list.map(async m => {
-        try {
-          const chapters = await listOfflineChaptersForManga(m.id);
-          return { ...m, chapter_count: chapters.length };
-        } catch {
-          return { ...m, chapter_count: 0 };
-        }
-      }));
-      setDownloaded(enriched);
+      setDownloaded(list);
       setJobs(joblist.sort((a, b) => (b.created_at || 0) - (a.created_at || 0)));
     } catch {
       // IndexedDB unavailable (e.g. private-mode browser) — leave empty.
@@ -639,7 +629,7 @@ export default function OfflineDownloadsSection() {
                   }}>
                     <strong>{m.title}</strong>
                     <span style={{ color: 'var(--text-dim, #9aa)', marginLeft: 6 }}>
-                      · {m.chapter_count || 0} chapters
+                      · {formatEntryCounts(m.entry_counts)}
                     </span>
                   </span>
                   <button

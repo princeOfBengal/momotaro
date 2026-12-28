@@ -162,11 +162,10 @@ function CoverImg({ src, alt, eager = false }) {
 }
 
 const ContinueReadingTile = memo(function ContinueReadingTile({ manga, eager }) {
-  const track = manga.track_volumes ? 'Volume' : 'Chapter';
   const cc = manga.current_chapter;
   const label = cc
     ? (cc.number != null
-        ? withExtraLabel(`${track} ${fmtSpan(cc.number, cc.number_end)}`, cc.extra_label)
+        ? withExtraLabel(`Chapter ${fmtSpan(cc.number, cc.number_end)}`, cc.extra_label)
         : (cc.volume != null
             ? withExtraLabel(`Volume ${fmtSpan(cc.volume, cc.volume_end)}`, cc.extra_label)
             : cc.folder_name || '—'))
@@ -228,10 +227,9 @@ const MangaTile = memo(function MangaTile({ manga, sub, eager }) {
 // action on a return visit; replaces the small first tile of Continue Reading.
 function ResumeHero({ manga }) {
   if (!manga || !manga.current_chapter_id) return null;
-  const track = manga.track_volumes ? 'Volume' : 'Chapter';
   const cc = manga.current_chapter;
   const label = cc?.number != null
-    ? withExtraLabel(`${track} ${fmtSpan(cc.number, cc.number_end)}`, cc.extra_label)
+    ? withExtraLabel(`Chapter ${fmtSpan(cc.number, cc.number_end)}`, cc.extra_label)
     : (cc?.volume != null
         ? withExtraLabel(`Volume ${fmtSpan(cc.volume, cc.volume_end)}`, cc.extra_label)
         : cc?.folder_name || '—');

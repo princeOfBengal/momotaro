@@ -5,7 +5,8 @@ const { execSync } = require('child_process');
 const AdmZip = require('adm-zip');
 const { getDb } = require('../db/database');
 const { asyncWrapper } = require('../middleware/asyncWrapper');
-const { parseChapterInfo, detectExtraInfo, detectExtraLabel, detectChapterType, invalidateCbzCache } = require('../scanner/chapterParser');
+const { parseChapterInfo, detectExtraInfo, detectExtraLabel, detectChapterType, getChapterPages, invalidateCbzCache } = require('../scanner/chapterParser');
+const { classifyEntries } = require('../scanner/entryClassifier');
 const { scanMangaDirectory } = require('../scanner/libraryScanner');
 const { suspendWatch } = require('../watcher');
 const taskRegistry = require('../admin/taskRegistry');
@@ -161,6 +162,11 @@ function entrySize(fullPath, type) {
  * whose label was suppressed as series naming never get here — performOptimize
  * leaves them untouched — so the check is a second line of defence.
  *
+ * A volume recognised only by its length (`inferredVolume`) is never matched
+ * against one that says so in its name: "5.cbz" and "Vol 5.cbz" are probably
+ * the same volume, but a wrong guess would delete a chapter. Both are left to
+ * the name-conflict skip.
+ *
  * Returns a Map of deleted entry name → kept entry name.
  */
 function removeSmallerDuplicates(toProcess, summary, ctx) {
@@ -175,6 +181,7 @@ function removeSmallerDuplicates(toProcess, summary, ctx) {
   const removed = new Set();
   for (const [stdName, group] of groups) {
     if (group.length < 2) continue;
+    if (group.some(e => e.inferredVolume !== group[0].inferredVolume)) continue;
 
     let sized;
     try {
@@ -625,10 +632,18 @@ async function rewriteMangaFolder(manga) {
   }
   // Same folder-wide labelling the scanner uses, so names and DB rows agree.
   const extraInfo = detectExtraInfo(recognized.map(e => e.name), manga.folder_name);
+  // Likewise for volume vs chapter: an unprefixed "05.cbz" must become "Vol 5"
+  // or "Ch 5" to match what the app shows for it. Pages are counted from disk
+  // because an entry may not have been scanned yet.
+  const pageCounts = [];
+  for (const e of recognized) {
+    pageCounts.push({ name: e.name, pages: (await getChapterPages({ type: e.type, path: e.fullPath })).length });
+  }
+  const verdicts = classifyEntries(pageCounts);
   const toProcess = [];
   for (const e of recognized) {
     const { label: extraLabel, keyword: hasExtraKeyword } = extraInfo.get(e.name);
-    const info = parseChapterInfo(e.name);
+    const { inferred: inferredVolume, ...info } = verdicts.get(e.name);
     const stdName = buildStandardName(info, extraLabel);
     // A keyword whose label was suppressed as series naming (shared title
     // prefix / majority — e.g. "Side Story 2" in a folder of mostly side
@@ -647,7 +662,7 @@ async function rewriteMangaFolder(manga) {
       summary.skipped.push({ name: e.name, reason: `Standard name "${stdName}.cbz" would not keep its chapter/volume number` });
       continue;
     }
-    toProcess.push({ ...e, extraLabel, hasExtraKeyword, stdName });
+    toProcess.push({ ...e, extraLabel, hasExtraKeyword, inferredVolume, stdName });
   }
 
   // Duplicates (several entries → same standard name): keep the largest copy.

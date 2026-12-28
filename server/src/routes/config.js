@@ -104,7 +104,7 @@ router.get('/admin/export-config', asyncWrapper(async (req, res) => {
     SELECT id, path, title, description, status, year, genres,
            anilist_id, mal_id, mangaupdates_id, doujinshi_id, score, author,
            anilist_score, mal_score, mangaupdates_score, local_score,
-           metadata_source, track_volumes,
+           metadata_source,
            cover_image, cover_user_set,
            anilist_cover, original_cover, mal_cover, mangaupdates_cover, doujinshi_cover
     FROM manga
@@ -131,7 +131,6 @@ router.get('/admin/export-config', asyncWrapper(async (req, res) => {
     local_score:        m.local_score,
     author:             m.author,
     metadata_source:    m.metadata_source,
-    track_volumes:      m.track_volumes,
     cover_image:        m.cover_image,
     cover_user_set:     m.cover_user_set,
     anilist_cover:      m.anilist_cover,
@@ -406,7 +405,6 @@ router.post('/admin/import-config', asyncWrapper(async (req, res) => {
           local_score        = ?,
           author             = ?,
           metadata_source    = COALESCE(?, metadata_source),
-          track_volumes      = COALESCE(?, track_volumes),
           cover_image        = COALESCE(?, cover_image),
           cover_user_set     = COALESCE(?, cover_user_set),
           anilist_cover      = ?,
@@ -444,7 +442,6 @@ router.post('/admin/import-config', asyncWrapper(async (req, res) => {
           ratings.local_score,
           m.author ?? null,
           m.metadata_source ?? null,
-          Number.isFinite(m.track_volumes) ? m.track_volumes : null,
           m.cover_image ?? null,
           (m.cover_user_set === 0 || m.cover_user_set === 1) ? m.cover_user_set : null,
           m.anilist_cover ?? null,

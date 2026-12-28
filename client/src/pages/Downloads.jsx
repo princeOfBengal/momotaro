@@ -9,7 +9,8 @@ import {
   deleteChapter as downloaderDeleteChapter,
   onChange as onDownloaderChange,
 } from '../api/downloader';
-import { listOfflineManga, clearFinishedJobs } from '../api/offlineDb';
+import { listOfflineMangaWithCounts, clearFinishedJobs } from '../api/offlineDb';
+import { formatEntryCounts } from '../utils/format';
 import { appConfirm } from '../dialog/dialogService';
 import {
   isAvailable as offlineStorageAvailable,
@@ -54,7 +55,7 @@ export default function Downloads() {
     try {
       const [j, s, fs] = await Promise.all([
         listDownloads(),
-        listOfflineManga({ sort: 'updated' }),
+        listOfflineMangaWithCounts({ sort: 'updated' }),
         offlineGetStatus(),
       ]);
       j.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
@@ -236,7 +237,7 @@ export default function Downloads() {
                     <div className="downloads-series-body">
                       <Link to={`/manga/${m.id}`} className="downloads-series-title">{m.title}</Link>
                       <p className="downloads-series-meta">
-                        {m.chapter_count || 0} chapter{m.chapter_count === 1 ? '' : 's'}
+                        {formatEntryCounts(m.entry_counts)}
                       </p>
                     </div>
                     <button

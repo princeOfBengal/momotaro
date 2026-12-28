@@ -3,7 +3,7 @@ const { getDb } = require('../db/database');
 const { asyncWrapper } = require('../middleware/asyncWrapper');
 const { saveMediaListEntry } = require('../metadata/anilist');
 const { getUserAniList } = require('./settings');
-const { safeJsonParse, csvEscape, formatUnix, chapterOrderSql } = require('../utils');
+const { safeJsonParse, csvEscape, formatUnix, chapterOrderSql, isVolumeSql } = require('../utils');
 
 const router = express.Router();
 
@@ -270,12 +270,10 @@ async function syncToAniList(db, mangaId, completedChapters, momotaroUserId) {
   const token = session?.anilist_token;
   if (!token || !session?.anilist_user_id) return; // user hasn't linked AniList — skip
 
-  const manga = db.prepare('SELECT anilist_id, track_volumes FROM manga WHERE id = ?').get(mangaId);
+  const manga = db.prepare('SELECT anilist_id FROM manga WHERE id = ?').get(mangaId);
   if (!manga?.anilist_id) return; // No AniList match for this manga — skip
 
   if (completedChapters.length === 0) return;
-
-  const trackVolumes = manga.track_volumes === 1;
 
   // AniList progress = the HIGHEST chapter/volume number the user has read,
   // i.e. MAX over completed chapters — NOT a contiguous 1..N count. This is
@@ -285,6 +283,11 @@ async function syncToAniList(db, mangaId, completedChapters, momotaroUserId) {
   //
   // A single file can span a RANGE (e.g. "v17-18"), so report the END of the
   // range via COALESCE(*_end, *) — finishing v17-18 must push volume 18, not 17.
+  //
+  // Each file reports on the axis it IS: chapter files move the chapter count,
+  // volume files the volume count. A chapter that merely names its volume
+  // ("Vol 3 Ch 15") doesn't report volume 3 — the rest of it may be unread. A
+  // whole volume that lists its chapters ("Vol 1 Ch 1-8") reports both.
   const placeholders = completedChapters.map(() => '?').join(',');
   // `completed_chapters` is an array of chapter IDs that can include chapters
   // since deleted from disk. Count and aggregate only those that STILL exist
@@ -292,38 +295,33 @@ async function syncToAniList(db, mangaId, completedChapters, momotaroUserId) {
   // number nor trip the COMPLETED check below. This matches the
   // existing-only basis the stats / Home queries already use in library.js.
   const { maxChapter, maxVolume, completedExisting } = db.prepare(
-    `SELECT MAX(COALESCE(number_end, number)) AS maxChapter,
-            MAX(COALESCE(volume_end, volume)) AS maxVolume,
-            COUNT(*)                          AS completedExisting
-       FROM chapters WHERE id IN (${placeholders}) AND manga_id = ?`
+    `SELECT MAX(COALESCE(c.number_end, c.number)) AS maxChapter,
+            MAX(CASE WHEN ${isVolumeSql('c')}
+                     THEN COALESCE(c.volume_end, c.volume) END) AS maxVolume,
+            COUNT(*) AS completedExisting
+       FROM chapters c WHERE c.id IN (${placeholders}) AND c.manga_id = ?`
   ).get(...completedChapters, mangaId);
 
   // Every completed id references a deleted chapter — nothing real to report.
   if (!completedExisting) return;
 
   let highestChapter = maxChapter != null ? Math.floor(maxChapter) : null;
-  let highestVolume  = maxVolume  != null ? Math.floor(maxVolume)  : null;
+  const highestVolume = maxVolume  != null ? Math.floor(maxVolume)  : null;
 
-  // No numbered entries on EITHER axis (e.g. untitled "001", "002" folders that
-  // somehow parsed to nothing) — fall back to a count on the primary axis.
-  if (highestChapter == null && highestVolume == null) {
-    if (trackVolumes) highestVolume = completedExisting;
-    else              highestChapter = completedExisting;
-  }
+  // Nothing read has a number at all — fall back to a count. Unnumbered files
+  // are treated as chapters.
+  if (highestChapter == null && highestVolume == null) highestChapter = completedExisting;
 
   const totalChapters = db.prepare('SELECT COUNT(*) FROM chapters WHERE manga_id = ?').pluck().get(mangaId);
   // completedExisting ⊆ the manga's live chapters, so this can never exceed
   // totalChapters and falsely flag COMPLETED when chapters were deleted.
   const status = totalChapters > 0 && completedExisting >= totalChapters ? 'COMPLETED' : 'CURRENT';
 
-  // Send BOTH axes when known — AniList stores chapter and volume progress
-  // independently, so a combined "Vol 17-18 Ch 150-160" read keeps both fields
-  // accurate in one mutation. track_volumes only governs the COMPLETED
-  // threshold and the count-fallback axis above, not which fields are sent.
+  // AniList stores chapter and volume progress independently: send each axis
+  // that has something read, and leave the other one's value on AniList alone.
   const progressArg = {};
   if (highestChapter != null) progressArg.chapters = highestChapter;
   if (highestVolume  != null) progressArg.volumes  = highestVolume;
-  if (progressArg.chapters == null && progressArg.volumes == null) return;
 
   await saveMediaListEntry(token, manga.anilist_id, status, progressArg);
   console.log(

@@ -13,7 +13,7 @@ Quick-reference documentation for the Momotaro self-hosted manga server.
 | [database.md § Search Index](./database.md#search-index-manga_fts--manga_genres) | `manga_fts` (FTS5 over title/author) + normalised `manga_genres`, with triggers that keep both in sync from the canonical `manga.genres` JSON blob |
 | [reader.md](./reader.md) | Reader modes, gesture system internals, progress saving, controls visibility |
 | [frontend.md](./frontend.md) | React routing, pages, components, API client, PWA config |
-| [anilist.md](./anilist.md) | Per-device OAuth, metadata fetch, progress sync, rate limiting, `track_volumes` flag |
+| [anilist.md](./anilist.md) | Per-device OAuth, metadata fetch, progress sync, rate limiting |
 | [myanimelist.md](./myanimelist.md) | Client-ID auth, search/refresh/apply, bulk concurrency pool, NSFW handling, status mapping |
 | [mangaupdates.md](./mangaupdates.md) | Public read API (no auth), search/refresh/apply, conservative pacing, status / rating / author normalization |
 | [doujinshi.md](./doujinshi.md) | Email/password auth, search mechanics (space→underscore workaround), normalization, metadata priority |

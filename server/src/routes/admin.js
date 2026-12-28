@@ -12,7 +12,7 @@ const cbzCacheSchedule = require('../scanner/cbzCacheSchedule');
 const taskRegistry = require('../admin/taskRegistry');
 const { cleanupData } = require('../admin/dataCleanup');
 const { getScanStatus } = require('../scanner/libraryScanner');
-const { csvEscape, chapterOrderSql } = require('../utils');
+const { csvEscape, chapterOrderSql, isVolumeSql } = require('../utils');
 
 const router = express.Router();
 
@@ -424,6 +424,8 @@ router.get('/admin/cleanup-data/status', asyncWrapper(async (req, res) => {
 //   Series Name (MangaUpdates), Series Name (Doujinshi.info),
 //   Folder path, Number of chapters, Number of volumes, Author
 //
+// The two counts are chapter files and volume files (see isVolumeSql).
+//
 // Per-source title cells are read from the on-disk metadata cache at
 // `data/metadata-cache/<source>/<id>.json` (the same cache the bulk
 // export, scheduler, and break-linkage fallback use). When a manga has a
@@ -445,11 +447,11 @@ router.get('/admin/export-series-list', asyncWrapper(async (req, res) => {
            l.name AS library_name,
            (
              SELECT COUNT(*) FROM chapters c
-              WHERE c.manga_id = m.id
+              WHERE c.manga_id = m.id AND NOT ${isVolumeSql('c')}
            ) AS chapter_count,
            (
-             SELECT COUNT(DISTINCT c.volume) FROM chapters c
-              WHERE c.manga_id = m.id AND c.volume IS NOT NULL
+             SELECT COUNT(*) FROM chapters c
+              WHERE c.manga_id = m.id AND ${isVolumeSql('c')}
            ) AS volume_count
       FROM manga m
       LEFT JOIN libraries l ON l.id = m.library_id

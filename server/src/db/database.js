@@ -65,7 +65,7 @@ function migrate(db) {
       mal_id          INTEGER,
       score           REAL,
       metadata_source TEXT    DEFAULT 'none',
-      track_volumes   INTEGER NOT NULL DEFAULT 0,
+      track_volumes   INTEGER NOT NULL DEFAULT 0, -- deprecated, unused: see scanner/entryClassifier.js
       created_at      INTEGER NOT NULL DEFAULT (unixepoch()),
       updated_at      INTEGER NOT NULL DEFAULT (unixepoch())
     );
@@ -272,6 +272,7 @@ function migrate(db) {
   migrateSearchIndex(db);
   backfillDoujinshiCover(db);
   backfillPerSourceScores(db);
+  backfillVolumeDetection(db);
   createDownloadJobsTable(db);
   createMangaSourceUrlsTable(db);
   createMangaSchedulesTable(db);
@@ -1129,6 +1130,26 @@ function backfillChapterExtraLabels(db) {
     }
   })();
   if (tagged > 0) console.log(`[DB] Backfilled extra_label for ${tagged} chapter(s).`);
+}
+
+/**
+ * One-time pass of the volume/chapter detection that replaced the per-series
+ * "Track as Volumes" toggle, so existing libraries don't have to wait for a
+ * rescan (startup scans skip unchanged libraries). Later scans keep it current.
+ */
+function backfillVolumeDetection(db) {
+  const { getSetting, setSetting } = require('../utils');
+  if (getSetting(db, 'volume_detection_migrated') === '1') return;
+
+  const { classifySeries } = require('../scanner/entryClassifier');
+  let changed = 0;
+  db.transaction(() => {
+    for (const id of db.prepare('SELECT DISTINCT manga_id FROM chapters').pluck().all()) {
+      changed += classifySeries(db, id);
+    }
+    setSetting(db, 'volume_detection_migrated', '1');
+  })();
+  if (changed > 0) console.log(`[DB] Detected ${changed} unlabelled file(s) as volumes.`);
 }
 
 /**

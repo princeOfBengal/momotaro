@@ -78,6 +78,16 @@ function resolveSpan(startStr, endStr, maxSpan) {
  *   "001-005"                           → { volume: null, volumeEnd: null, chapter: 1,  chapterEnd: 5    }
  */
 function parseChapterInfo(name) {
+  const { bareChapter, ...info } = parseEntryName(name);
+  return info;
+}
+
+/**
+ * parseChapterInfo plus `bareChapter`: true when the chapter came from a number
+ * with no "Ch" prefix, so the name alone doesn't prove it's a chapter. See
+ * entryClassifier.js, which decides those by page count.
+ */
+function parseEntryName(name) {
   // Strip only known archive/image extensions — NOT path.extname() which incorrectly
   // treats e.g. ".13 - Title" as an extension for folder names like "Ch.13 - Title".
   let base = path.basename(name).replace(/\.(cbz|zip|7z|rar|pdf|jpg|jpeg|png|webp|gif|avif)$/i, '');
@@ -118,7 +128,8 @@ function parseChapterInfo(name) {
   }
 
   // ── Fallback: no explicit "Ch" prefix found ──────────────────────────────
-  if (chapter === null) {
+  const explicitChapter = chapter !== null;
+  if (!explicitChapter) {
     // Drop extra-content keywords first so a digit inside one ("4-Koma") isn't
     // read as the chapter: "Vol 1 4-Koma" is volume 1, not Vol 1 Ch 4.
     for (const re of EXTRA_LABELS_GLOBAL) base = base.replace(re, ' ');
@@ -141,7 +152,7 @@ function parseChapterInfo(name) {
     }
   }
 
-  return { chapter, chapterEnd, volume, volumeEnd };
+  return { chapter, chapterEnd, volume, volumeEnd, bareChapter: chapter !== null && !explicitChapter };
 }
 
 function parseChapterNumber(name) {
@@ -520,6 +531,7 @@ function detectChapterType(entryPath) {
 
 module.exports = {
   parseChapterInfo,
+  parseEntryName,
   parseChapterNumber,
   detectExtraLabel,
   detectExtraLabels,

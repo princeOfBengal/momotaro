@@ -12,7 +12,7 @@ const { asyncWrapper } = require('../middleware/asyncWrapper');
 const { requireAdmin } = require('../middleware/auth');
 const genresCache = require('../genresCache');
 const cbzCache = require('../scanner/cbzCache');
-const { safeJsonParse, csvEscape, formatUnix, readWeightSql, chapterOrderSql, expandChapterRange, computeMissingSequence } = require('../utils');
+const { safeJsonParse, csvEscape, formatUnix, readWeightSql, chapterOrderSql, isVolumeSql, expandChapterRange, computeMissingSequence } = require('../utils');
 
 const router = express.Router();
 
@@ -929,12 +929,8 @@ router.patch('/manga/:id', asyncWrapper(async (req, res) => {
   const manga = db.prepare('SELECT id FROM manga WHERE id = ?').get(req.params.id);
   if (!manga) return res.status(404).json({ error: 'Manga not found' });
 
-  const { track_volumes, title, author, genres } = req.body;
-
-  if (track_volumes !== undefined) {
-    db.prepare('UPDATE manga SET track_volumes = ?, updated_at = unixepoch() WHERE id = ?')
-      .run(track_volumes ? 1 : 0, req.params.id);
-  }
+  // `track_volumes` from older apps is ignored: volumes are detected per file.
+  const { title, author, genres } = req.body;
 
   if (title !== undefined) {
     const trimmed = String(title).trim();
@@ -1065,21 +1061,23 @@ router.post('/manga/:id/scan', asyncWrapper(async (req, res) => {
   });
 }));
 
-// GET /api/manga/:id/info — file path, chapter count, and folder size.
+// GET /api/manga/:id/info — file path, chapter/volume counts, and folder size.
 // `file_count` is the number of chapter entries on disk: a chapter folder
-// counts as 1, a single CBZ file counts as 1. `size_mb` is the recursive
+// counts as 1, a single CBZ file counts as 1. `chapter_count` + `volume_count`
+// split that total by what each entry is. `size_mb` is the recursive
 // on-disk size of the manga's folder. Walked on demand so the modal reflects
 // the current state of the disk after a refresh, not the last scan rollup.
 router.get('/manga/:id/info', asyncWrapper(async (req, res) => {
   const db = getDb();
   const manga = db.prepare(
-    'SELECT id, path, track_volumes FROM manga WHERE id = ?'
+    'SELECT id, path FROM manga WHERE id = ?'
   ).get(req.params.id);
   if (!manga) return res.status(404).json({ error: 'Manga not found' });
 
-  const fileCount = db.prepare(
-    'SELECT COUNT(*) FROM chapters WHERE manga_id = ?'
-  ).pluck().get(manga.id) || 0;
+  const { fileCount, volumeCount } = db.prepare(`
+    SELECT COUNT(*) AS fileCount, COUNT(CASE WHEN ${isVolumeSql('c')} THEN 1 END) AS volumeCount
+    FROM chapters c WHERE c.manga_id = ?
+  `).get(manga.id);
 
   let sizeBytes = 0;
   try {
@@ -1092,14 +1090,18 @@ router.get('/manga/:id/info', asyncWrapper(async (req, res) => {
   // file can span a RANGE (Ch 10-12, v17-18), so each row is expanded into
   // every chapter/volume it covers — otherwise 11, 12 and 18 would be reported
   // missing even though they're bundled inside a multi-chapter/volume file.
-  // `track_volumes` decides which axis the client will display, but we ship
-  // both so the client can re-render without another round-trip if the toggle
-  // changes.
+  // The client shows each axis only if the series has files of that kind.
   const rows = db.prepare(
     'SELECT number, number_end, volume, volume_end FROM chapters WHERE manga_id = ?'
   ).all(manga.id);
 
-  const missingChapters = computeMissingSequence(rows.flatMap(r => expandChapterRange(r.number, r.number_end)));
+  const chapterNumbers = rows.flatMap(r => expandChapterRange(r.number, r.number_end));
+  // Alongside volumes, chapters before the first loose one are most likely
+  // inside those volumes, so only gaps after it count as missing.
+  const firstChapter = volumeCount > 0 && chapterNumbers.length > 0
+    ? Math.floor(chapterNumbers.reduce((a, b) => Math.min(a, b)))
+    : 1;
+  const missingChapters = computeMissingSequence(chapterNumbers, firstChapter);
   const missingVolumes  = computeMissingSequence(rows.flatMap(r => expandChapterRange(r.volume, r.volume_end)));
 
   res.json({
@@ -1107,7 +1109,8 @@ router.get('/manga/:id/info', asyncWrapper(async (req, res) => {
       path:             manga.path,
       file_count:       fileCount,
       size_mb:          Math.round((sizeBytes / (1024 * 1024)) * 100) / 100,
-      track_volumes:    !!manga.track_volumes,
+      chapter_count:    fileCount - volumeCount,
+      volume_count:     volumeCount,
       missing_chapters: missingChapters,
       missing_volumes:  missingVolumes,
     },
@@ -1583,7 +1586,7 @@ function buildHomePayload(db, userId, p) {
   // Manga the user has opened, most-recent first. Joined to chapters so the
   // UI can show the label of the current chapter without a follow-up fetch.
   const continueReadingRows = db.prepare(`
-    SELECT m.id, m.title, m.cover_image, m.cover_updated_at, m.track_volumes,
+    SELECT m.id, m.title, m.cover_image, m.cover_updated_at,
            p.current_chapter_id, p.current_page, p.last_read_at,
            c.number AS cur_number, c.number_end AS cur_number_end,
            c.volume AS cur_volume, c.volume_end AS cur_volume_end,
@@ -1605,7 +1608,6 @@ function buildHomePayload(db, userId, p) {
     id:                r.id,
     title:             r.title,
     cover_url:         r.cover_image ? thumbnailUrl(r.cover_image, r.cover_updated_at) : null,
-    track_volumes:     r.track_volumes,
     current_chapter_id: r.current_chapter_id,
     current_chapter: r.current_chapter_id ? {
       id:          r.current_chapter_id,
@@ -1740,7 +1742,7 @@ function buildHomePayload(db, userId, p) {
 
   // ── Art Gallery ──────────────────────────────────────────────────────────
   const galleryRows = db.prepare(`
-    SELECT ag.id, ag.manga_id, m.title AS manga_title, m.track_volumes,
+    SELECT ag.id, ag.manga_id, m.title AS manga_title,
            ag.chapter_id, c.folder_name AS chapter_folder,
            c.number AS chapter_number, c.volume AS chapter_volume,
            c.file_mtime AS chapter_file_mtime,
@@ -1759,7 +1761,6 @@ function buildHomePayload(db, userId, p) {
     id:              r.id,
     manga_id:        r.manga_id,
     manga_title:     r.manga_title,
-    track_volumes:   r.track_volumes,
     chapter_id:      r.chapter_id,
     chapter_folder_name: r.chapter_folder,
     chapter_number:  r.chapter_number,

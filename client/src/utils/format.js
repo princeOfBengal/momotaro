@@ -41,6 +41,39 @@ export function withExtraLabel(label, extraLabel) {
   return extraLabel ? `${label} · ${extraLabel}` : label;
 }
 
+// Pages from which an entry is long enough to be a whole collected volume.
+const VOLUME_MIN_PAGES = 110;
+
+// Is this chapter-list entry a volume rather than a chapter? Mirrors the
+// server's `isVolumeSql` (server/src/utils.js) — keep the two in step. The
+// server has already sorted out names that don't say, so the numbers decide; a
+// volume-length file listing a chapter range ("Vol 1 Ch 1-8") is a volume too.
+export function isVolumeEntry(ch) {
+  if (ch.volume == null) return false;
+  return ch.number == null || (ch.number_end != null && (ch.page_count || 0) >= VOLUME_MIN_PAGES);
+}
+
+export function countEntries(entries) {
+  const volumes = entries.filter(isVolumeEntry).length;
+  return { volumes, chapters: entries.length - volumes };
+}
+
+// "12 volumes", "40 chapters", or "12 volumes · 40 chapters". Pass the series
+// totals as `total` when counting a subset, so "0 volumes" still reads right.
+export function formatEntryCounts(counts, total = counts) {
+  const part = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+  const parts = [];
+  if (total.volumes > 0) parts.push(part(counts.volumes, 'volume'));
+  if (total.chapters > 0 || total.volumes === 0) parts.push(part(counts.chapters, 'chapter'));
+  return parts.join(' · ');
+}
+
+// What to call a series' entries as a group.
+export function entryNoun({ volumes, chapters }) {
+  if (volumes === 0) return 'chapters';
+  return chapters === 0 ? 'volumes' : 'volumes & chapters';
+}
+
 // Canonical chapter reading order (ascending). Mirrors the server's
 // `chapterOrderSql` (server/src/utils.js) — keep the two in step:
 //   1. number ?? volume, unnumbered entries last

@@ -13,6 +13,7 @@
 // clobbering each other. See `upgrade()` for the migration.
 
 import { openDB } from 'idb';
+import { countEntries } from '../utils/format.js';
 
 export const DB_NAME = 'momotaro-offline';
 export const DB_VERSION = 2;
@@ -417,4 +418,14 @@ export async function setMeta(key, value) {
 async function deleteIndex(store, indexName, keyRange) {
   const keys = await store.index(indexName).getAllKeys(keyRange);
   for (const k of keys) await store.delete(k);
+}
+
+// Every downloaded series plus `entry_counts` ({ volumes, chapters }) for the
+// files actually on this device — the series rows carry no counts themselves.
+export async function listOfflineMangaWithCounts(params) {
+  const list = await listOfflineManga(params);
+  return Promise.all(list.map(async m => {
+    const chapters = await listOfflineChaptersForManga(m.id).catch(() => []);
+    return { ...m, entry_counts: countEntries(chapters) };
+  }));
 }

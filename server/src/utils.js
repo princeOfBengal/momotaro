@@ -98,6 +98,26 @@ function readWeightSql(c) {
   END)`;
 }
 
+// Pages from which an entry is long enough to be a whole collected volume.
+// Mirrored in client/src/utils/format.js — keep the two in step.
+const VOLUME_MIN_PAGES = 110;
+
+/**
+ * SQL condition: the chapters row is a volume rather than a chapter. Mirrors
+ * `isVolumeEntry` in client/src/utils/format.js — keep the two in step.
+ *
+ *   volume, no chapter number   → volume ("Vol 3")
+ *   volume + chapter range      → volume when it's volume-length, i.e. a whole
+ *                                 volume that lists its chapters ("Vol 1 Ch 1-8")
+ *   anything else               → chapter ("Ch 5", "Vol 3 Ch 15", unnumbered)
+ *
+ * `c` is the chapters-table alias in scope at the call site. Never NULL.
+ */
+function isVolumeSql(c) {
+  return `(${c}.volume IS NOT NULL AND (${c}.number IS NULL
+    OR (${c}.number_end IS NOT NULL AND ${c}.page_count >= ${VOLUME_MIN_PAGES})))`;
+}
+
 /**
  * SQL ORDER BY body: canonical chapter reading order, shared by every query
  * that lists chapters or picks the "first" one. Mirrors `compareChapters` in
@@ -125,10 +145,12 @@ const MISSING_LIST_CAP = 500;
  * `expandChapterRange`) so a multi-chapter/volume file marks every integer it
  * covers — otherwise the bundled middle/end numbers would read as missing.
  *
+ * `from` starts the check at a later number than 1.
+ *
  * Returns `{ count, numbers, max, truncated }` — `count` is exact; `numbers` is
  * capped at MISSING_LIST_CAP entries; `truncated` flags when the list was cut.
  */
-function computeMissingSequence(values) {
+function computeMissingSequence(values, from = 1) {
   const present = new Set();
   let max = 0;
   for (const v of values) {
@@ -141,7 +163,7 @@ function computeMissingSequence(values) {
   }
   let count = 0;
   const numbers = [];
-  for (let i = 1; i <= max; i++) {
+  for (let i = Math.max(1, from); i <= max; i++) {
     if (!present.has(i)) {
       count++;
       if (numbers.length < MISSING_LIST_CAP) numbers.push(i);
@@ -197,5 +219,5 @@ function setSetting(db, key, value) {
 module.exports = {
   safeJsonParse, csvEscape, formatUnix, getSetting, setSetting,
   naturalSort, compareByBasename, expandChapterRange, readWeightSql, chapterOrderSql,
-  computeMissingSequence, computeAggregateScore,
+  isVolumeSql, VOLUME_MIN_PAGES, computeMissingSequence, computeAggregateScore,
 };

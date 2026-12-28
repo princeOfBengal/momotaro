@@ -20,7 +20,7 @@ import {
 import { getJobForChapter, listJobs, getOfflineChapter, listOfflineChaptersForManga } from '../api/offlineDb';
 import { isAvailable as offlineStorageAvailable } from '../api/offlineStorage';
 import { getResume, clearResume } from '../utils/readingProgress';
-import { fmtSpan, withExtraLabel, compareChapters } from '../utils/format';
+import { fmtSpan, withExtraLabel, compareChapters, countEntries, formatEntryCounts, entryNoun } from '../utils/format';
 import { appAlert, appConfirm, ensureAdminAccess } from '../dialog/dialogService';
 import './MangaDetail.css';
 
@@ -58,13 +58,13 @@ function dailyShuffleSeed(mangaId) {
 // so the labels never diverge. Falls back to folder_name when both
 // volume and number are unknown (manga ripped without metadata) — the folder
 // name already carries any Omake/Bonus wording, so no extra tag is appended.
-function formatChapterLabel(ch, trackVolumes) {
+function formatChapterLabel(ch) {
   if (!ch) return '—';
   const v = ch.volume != null ? fmtSpan(ch.volume, ch.volume_end) : null;
   const n = ch.number != null ? fmtSpan(ch.number, ch.number_end) : null;
   if (v != null && n != null) return withExtraLabel(`Vol. ${v} Ch. ${n}`, ch.extra_label);
   if (v != null) return withExtraLabel(`Volume ${v}`, ch.extra_label);
-  if (n != null) return withExtraLabel(`${trackVolumes ? 'Volume' : 'Chapter'} ${n}`, ch.extra_label);
+  if (n != null) return withExtraLabel(`Chapter ${n}`, ch.extra_label);
   return ch.folder_name || '—';
 }
 
@@ -1904,7 +1904,6 @@ export default function MangaDetail() {
   const [showMALSearch, setShowMALSearch] = useState(false);
   const [showMangaUpdatesSearch, setShowMangaUpdatesSearch] = useState(false);
   const [metaSource, setMetaSource] = useState('anilist'); // 'anilist' | 'myanimelist' | 'mangaupdates' | 'doujinshi'
-  const [savingTrackSetting, setSavingTrackSetting] = useState(false);
 
   // AniList reading status
   const [anilistStatus, setAnilistStatus] = useState(null); // null = loading
@@ -2267,7 +2266,7 @@ export default function MangaDetail() {
     const extra = item.chapter_extra_label;
     if (vol != null && num != null) return withExtraLabel(`Vol. ${vol} Ch. ${num}`, extra);
     if (vol != null)                return withExtraLabel(`Volume ${vol}`, extra);
-    if (num != null)                return withExtraLabel(manga?.track_volumes ? `Volume ${num}` : `Chapter ${num}`, extra);
+    if (num != null)                return withExtraLabel(`Chapter ${num}`, extra);
     return item.chapter_folder_name || '';
   }
 
@@ -2298,20 +2297,6 @@ export default function MangaDetail() {
       setManga(data);
     } catch (err) {
       appAlert('Failed to reset progress: ' + err.message);
-    }
-  }
-
-  async function handleToggleTrackVolumes() {
-    if (savingTrackSetting) return;
-    const newVal = !manga.track_volumes;
-    setSavingTrackSetting(true);
-    try {
-      await api.updateManga(id, { track_volumes: newVal });
-      setManga(prev => ({ ...prev, track_volumes: newVal ? 1 : 0 }));
-    } catch (err) {
-      appAlert('Failed to save setting: ' + err.message);
-    } finally {
-      setSavingTrackSetting(false);
     }
   }
 
@@ -2525,6 +2510,9 @@ export default function MangaDetail() {
 
   const { chapters = [], progress } = manga;
   const completedIds = new Set(progress?.completed_chapters || []);
+  const entryCounts = countEntries(chapters);
+  const readCounts = countEntries(chapters.filter(c => completedIds.has(c.id)));
+  const entriesNoun = entryNoun(entryCounts);
   // Reading order (ascending) — used for the "start at first chapter" fallback
   const readingOrderChapters = [...chapters].sort(compareChapters);
   // Display order (descending) — highest chapter/volume on top
@@ -2902,8 +2890,8 @@ export default function MangaDetail() {
             )}
 
             <div className="detail-stats">
-              <span>{chapters.length} {manga.track_volumes ? `volume${chapters.length !== 1 ? 's' : ''}` : `chapter${chapters.length !== 1 ? 's' : ''}`}</span>
-              {progress && <span>{completedIds.size} {manga.track_volumes ? (completedIds.size !== 1 ? 'volumes' : 'volume') : (completedIds.size !== 1 ? 'chapters' : 'chapter')} read</span>}
+              <span>{formatEntryCounts(entryCounts)}</span>
+              {progress && <span>{formatEntryCounts(readCounts, entryCounts)} read</span>}
               {/* Tiny inline teaser that the gallery section exists below;
                   cheap discoverability without reordering content. */}
               {gallery.length > 0 && (
@@ -2945,7 +2933,7 @@ export default function MangaDetail() {
                       the subtitle is omitted instead of showing a stale "—". */}
                   {progress?.current_chapter_id && currentChapter && (
                     <span className="detail-resume-sub detail-mobile-only">
-                      {formatChapterLabel(currentChapter, manga.track_volumes)}
+                      {formatChapterLabel(currentChapter)}
                       {currentChapter.page_count > 0 && (
                         <> · page {(progress.current_page || 0) + 1}/{currentChapter.page_count}</>
                       )}
@@ -3096,44 +3084,10 @@ export default function MangaDetail() {
           onBreakLinkage={manga.anilist_id ? handleBreakAnilistLinkage : null}
         />
 
-        {/* Tracking settings */}
-        <div className="tracking-panel">
-          <div className="tracking-panel-row">
-            <div className="tracking-panel-info">
-              <span className="tracking-panel-label">
-                Track as Volumes
-                {/* Phone-only — collapse the long description behind a tiny
-                    "?" so the toggle row stays one line tall. Native
-                    <details> means no extra component, no a11y wiring. */}
-                <details className="tracking-help-mobile">
-                  <summary aria-label="What does this do?">?</summary>
-                  <p>
-                    Reports volume progress to AniList instead of chapter progress.
-                    Use this when your folders represent volumes rather than individual chapters.
-                  </p>
-                </details>
-              </span>
-              <span className="tracking-panel-desc">
-                Reports volume progress to AniList instead of chapter progress.
-                Use this when your folders represent volumes rather than individual chapters.
-              </span>
-            </div>
-            <button
-              className={`track-toggle ${manga.track_volumes ? 'on' : ''}`}
-              onClick={handleToggleTrackVolumes}
-              disabled={savingTrackSetting}
-              role="switch"
-              aria-checked={!!manga.track_volumes}
-            >
-              <span className="track-toggle-thumb" />
-            </button>
-          </div>
-        </div>
-
         {/* Chapters */}
         <div className="chapter-section">
           <div className="chapter-section-head">
-            <h2 className="chapter-section-title">{manga.track_volumes ? 'Volumes' : 'Chapters'}</h2>
+            <h2 className="chapter-section-title">{entriesNoun.replace(/\b[a-z]/g, c => c.toUpperCase())}</h2>
             {/* Jump-to-current — surfaces only when the list is long enough
                 that scrolling to the current row is friction. Smooth scroll
                 centres the row in the page-level scroll container. */}
@@ -3156,7 +3110,7 @@ export default function MangaDetail() {
             <input
               type="search"
               className="chapter-filter-input"
-              placeholder={`Filter ${displayChapters.length} ${manga.track_volumes ? 'volumes' : 'chapters'}…`}
+              placeholder={`Filter ${displayChapters.length} ${entriesNoun}…`}
               value={chapterFilter}
               onChange={e => setChapterFilter(e.target.value)}
               enterKeyHint="search"
@@ -3167,9 +3121,9 @@ export default function MangaDetail() {
             />
           )}
           {displayChapters.length === 0 ? (
-            <p className="chapter-empty">No {manga.track_volumes ? 'volumes' : 'chapters'} found. Make sure your manga folders contain images or CBZ files.</p>
+            <p className="chapter-empty">No {entriesNoun} found. Make sure your manga folders contain images or CBZ files.</p>
           ) : filterActive && filteredChapters.length === 0 ? (
-            <p className="chapter-empty">No {manga.track_volumes ? 'volumes' : 'chapters'} match "{deferredChapterFilter.trim()}".</p>
+            <p className="chapter-empty">No {entriesNoun} match "{deferredChapterFilter.trim()}".</p>
           ) : (
             <div className="chapter-list" ref={chapterListRef}>
               {visibleChapters.map(ch => {
@@ -3184,7 +3138,7 @@ export default function MangaDetail() {
                   >
                     <div className="chapter-row-left">
                       <span className="chapter-num">
-                        {formatChapterLabel(ch, manga.track_volumes)}
+                        {formatChapterLabel(ch)}
                       </span>
                       {ch.title && <span className="chapter-title">{ch.title}</span>}
                     </div>
@@ -3226,7 +3180,7 @@ export default function MangaDetail() {
             >
               {showAllChapters
                 ? 'Show less'
-                : `Show all ${displayChapters.length} ${manga.track_volumes ? 'volumes' : 'chapters'}`}
+                : `Show all ${displayChapters.length} ${entriesNoun}`}
             </button>
           )}
         </div>
@@ -3842,9 +3796,12 @@ export default function MangaDetail() {
               {infoLoading && <div className="loading-center"><div className="spinner" /></div>}
               {infoError && <p className="info-modal-error">{infoError}</p>}
               {infoData && (() => {
-                const trackingVolumes = !!manga?.track_volumes;
-                const missing = trackingVolumes ? infoData.missing_volumes : infoData.missing_chapters;
-                const noun  = trackingVolumes ? 'Volumes' : 'Chapters';
+                const counts = { volumes: infoData.volume_count ?? 0, chapters: infoData.chapter_count ?? 0 };
+                // One gap report per kind of file the series actually has.
+                const gaps = [
+                  counts.volumes  > 0 && { noun: 'Volumes',  missing: infoData.missing_volumes },
+                  counts.chapters > 0 && { noun: 'Chapters', missing: infoData.missing_chapters },
+                ].filter(g => g && g.missing);
                 const DISPLAY_CAP = 50;
                 const formatList = (m) => {
                   const numbers = m?.numbers || [];
@@ -3861,14 +3818,14 @@ export default function MangaDetail() {
                   </div>
                   <div className="info-modal-row">
                     <dt className="info-modal-label">Files Found</dt>
-                    <dd className="info-modal-value">{(infoData.file_count ?? 0).toLocaleString()}</dd>
+                    <dd className="info-modal-value">{formatEntryCounts(counts)}</dd>
                   </div>
                   <div className="info-modal-row">
                     <dt className="info-modal-label">Folder Size</dt>
                     <dd className="info-modal-value">{(infoData.size_mb ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MB</dd>
                   </div>
-                  {missing && (
-                    <>
+                  {gaps.map(({ noun, missing }) => (
+                    <React.Fragment key={noun}>
                       <div className="info-modal-row">
                         <dt className="info-modal-label">Missing {noun}</dt>
                         <dd className="info-modal-value">{(missing.count ?? 0).toLocaleString()}</dd>
@@ -3877,8 +3834,8 @@ export default function MangaDetail() {
                         <dt className="info-modal-label">Missing {noun} List</dt>
                         <dd className="info-modal-value info-modal-list-value">{formatList(missing)}</dd>
                       </div>
-                    </>
-                  )}
+                    </React.Fragment>
+                  ))}
                 </dl>
                 );
               })()}

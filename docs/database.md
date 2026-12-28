@@ -62,7 +62,7 @@ One row per manga folder.
 | `natomanga_id` | TEXT | Natomanga / Manganato slug |
 | `score` | REAL | Average score from metadata source (0–10 scale) |
 | `metadata_source` | TEXT | `none`, `anilist`, `myanimelist`, `mangaupdates`, `doujinshi`, `local` — controls which source's text fields the UI displays |
-| `track_volumes` | INTEGER | 0 = track by chapter, 1 = track by volume |
+| `track_volumes` | INTEGER | **Deprecated, unused.** Volumes are detected per file — see [scanner.md § Volume or chapter](./scanner.md#volume-or-chapter) |
 | `anilist_cover` | TEXT | Filename of the AniList-sourced thumbnail, e.g. `5_anilist.webp` |
 | `mal_cover` | TEXT | Filename of the MyAnimeList-sourced thumbnail, e.g. `5_mal.webp` |
 | `mangaupdates_cover` | TEXT | Filename of the MangaUpdates-sourced thumbnail, e.g. `5_mu.webp` |

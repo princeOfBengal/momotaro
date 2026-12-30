@@ -1,4 +1,4 @@
-const fetch = require('node-fetch');
+const fetch = require('../fetch');
 const { createPacer } = require('./_pacer');
 
 // MangaBall source adapter — full chapter download support.

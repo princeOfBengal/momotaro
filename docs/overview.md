@@ -43,6 +43,7 @@ momotaro/
 │       ├── utils.js              # Shared helpers (`safeJsonParse`, `csvEscape`, `formatUnix`, `getSetting` / `setSetting`)
 │       ├── logger.js             # Console interceptor → in-memory log ring buffer (2000 entries), `LOG_LEVEL` filter
 │       ├── crashReport.js        # Logs the chapters being extracted when the server crashes
+│       ├── fetch.js              # node-fetch with a default time limit; use it for every outgoing request
 │       ├── genresCache.js        # In-memory payload cache backing /api/genres
 │       ├── db/database.js        # SQLite init + migrations
 │       ├── routes/               # API route handlers (library, chapters, pages, progress, settings, metadata, optimize, admin, adminAuth, gallery, config, sources, pairing, network, users, userPreferences, appVersion)
@@ -152,3 +153,5 @@ docker volume rm momotaro_data
 | `HOME_WARM_MAX_USERS` | `8` | Cap on how many users are warmed per pass (most-recently-seen first), bounding warmer fan-out on large multi-user instances. |
 | `REQUEST_DELAY_MS` | `700` | Legacy minimum delay floor; the AniList integration now reads `X-RateLimit-Limit` and adapts spacing per response (default range 700–5 000 ms). |
 | `LOG_LEVEL` | `info` | Least severe messages to log: `debug`, `info`, `warn` or `error`. `debug` adds chapter opens, extraction timings and cache hits. |
+| `HTTP_TIMEOUT_MS` | `30000` | How long (ms) to wait for a source or metadata site to answer, and again for the rest of its reply. |
+| `IMAGE_TIMEOUT_MS` | `120000` | The same limit for downloading one page image. |

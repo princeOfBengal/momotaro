@@ -1,4 +1,4 @@
-const fetch = require('node-fetch');
+const fetch = require('../fetch');
 const { createPacer } = require('./_pacer');
 
 // Atsumaru (atsu.moe) source adapter — full download support over the site's

@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
 const AdmZip = require('adm-zip');
+const { writeZipSafely, PARTIAL_SUFFIX } = require('../scanner/zipWriter');
 const { getDb } = require('../db/database');
 const { asyncWrapper } = require('../middleware/asyncWrapper');
 const { parseChapterInfo, detectExtraInfo, detectExtraLabel, detectChapterType, getChapterPages, invalidateCbzCache } = require('../scanner/chapterParser');
@@ -448,35 +449,6 @@ function removeEmptyDirs(dirs, ctx) {
   const tryRemove = (d) => { try { if (fs.readdirSync(d).length === 0) fs.rmdirSync(d); } catch { /* keep */ } };
   for (const d of new Set(dirs)) tryRemove(d);
   if (dirs.length) tryRemove(path.join(ctx.seriesPath, ctx.archiveDirName));
-}
-
-// Suffix for a CBZ being written; renamed onto the real name only once the
-// whole archive is on disk. Not a chapter extension, so the scanner ignores it.
-const PARTIAL_SUFFIX = '.partial';
-
-/**
- * Write `zip` to `destCbzPath` without ever leaving a truncated archive under
- * the real name: build the buffer, write it to "<dest>.partial", check the
- * size, then rename onto the destination (atomic within one volume). Any
- * failure removes the partial file and throws.
- *
- * Deliberately not adm-zip's writeZip: it writes straight into the target, so
- * a full disk leaves a truncated .cbz, and it returns without throwing when it
- * can't write (e.g. the target is a directory) — the caller would then delete
- * the chapter folder with no archive written.
- */
-function writeZipSafely(zip, destCbzPath) {
-  const tmp = destCbzPath + PARTIAL_SUFFIX;
-  try {
-    const buf = zip.toBuffer();
-    if (!buf || buf.length === 0) throw new Error('Archive came out empty');
-    fs.writeFileSync(tmp, buf);
-    if (fs.statSync(tmp).size !== buf.length) throw new Error('Archive was not fully written');
-    fs.renameSync(tmp, destCbzPath);
-  } catch (err) {
-    try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
-    throw err;
-  }
 }
 
 /**

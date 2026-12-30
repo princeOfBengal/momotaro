@@ -370,11 +370,18 @@ function probePublicIp() {
       }
 
       const url = PUBLIC_IP_HOSTS[idx];
+      // One failure can raise several events (a timeout also errors the request).
+      let failed = false;
+      const fail = (reason) => {
+        if (failed || resolved) return;
+        failed = true;
+        errors.push(`${url} ${reason}`);
+        tryNext(idx + 1);
+      };
       const req = https.get(url, { timeout: PUBLIC_IP_TIMEOUT_MS }, (res) => {
         if (res.statusCode !== 200) {
           res.resume();
-          errors.push(`${url} returned HTTP ${res.statusCode}`);
-          return tryNext(idx + 1);
+          return fail(`returned HTTP ${res.statusCode}`);
         }
         let body = '';
         res.setEncoding('utf8');
@@ -387,19 +394,19 @@ function probePublicIp() {
             resolved = true;
             resolve(ip);
           } else {
-            errors.push(`${url} returned unparseable body`);
-            tryNext(idx + 1);
+            fail('returned unparseable body');
           }
         });
+        // 'end' never comes if the connection drops mid-reply; 'close' does.
+        res.on('error', (err) => fail(`failed: ${err.message}`));
+        res.on('close', () => fail('closed the connection early'));
       });
       req.on('timeout', () => {
+        fail('timed out');
         req.destroy();
-        errors.push(`${url} timed out`);
-        tryNext(idx + 1);
       });
       req.on('error', (err) => {
-        errors.push(`${url}: ${err.message}`);
-        tryNext(idx + 1);
+        fail(`failed: ${err.message}`);
       });
     }
 

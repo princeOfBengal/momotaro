@@ -33,6 +33,11 @@ module.exports = {
 
   REQUEST_DELAY_MS: parseInt(process.env.REQUEST_DELAY_MS || '700', 10),
 
+  // Give up on a source or metadata site that hasn't answered within this long.
+  HTTP_TIMEOUT_MS: parseInt(process.env.HTTP_TIMEOUT_MS || '30000', 10),
+  // Same for downloading one page image, which can be large and slow.
+  IMAGE_TIMEOUT_MS: parseInt(process.env.IMAGE_TIMEOUT_MS || '120000', 10),
+
   // Least severe messages to log: debug, info, warn or error. `debug` adds
   // chapter opens, extraction timings and cache hits.
   LOG_LEVEL: (process.env.LOG_LEVEL || 'info').trim().toLowerCase(),

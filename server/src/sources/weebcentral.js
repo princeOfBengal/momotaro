@@ -1,4 +1,4 @@
-const fetch = require('node-fetch');
+const fetch = require('../fetch');
 const { createPacer } = require('./_pacer');
 
 // WeebCentral source adapter — the second source after MangaDex with FULL

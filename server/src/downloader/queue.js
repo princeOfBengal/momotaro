@@ -1,7 +1,9 @@
 const fs = require('fs');
 const path = require('path');
-const fetch = require('node-fetch');
+const fetch = require('../fetch');
 const AdmZip = require('adm-zip');
+const config = require('../config');
+const { writeZipSafely } = require('../scanner/zipWriter');
 const { getDb } = require('../db/database');
 const { getSource } = require('../sources');
 // `scanMangaDirectory` is lazily required inside runJob() instead of at the
@@ -34,6 +36,8 @@ const SETTING_KEYS = {
   CONCURRENCY: 'tps_max_concurrent_chapters',
   PAGE_DELAY:  'tps_page_delay_ms',
 };
+
+const RETRY_DELAY_MS = 60_000;
 
 let _settings = { ...DEFAULTS };
 let _activeWorkers = 0;
@@ -137,6 +141,7 @@ async function fetchImage(url, { signal, userAgent, extraHeaders }) {
   const resp = await fetch(url, {
     headers: { 'User-Agent': userAgent, 'Accept': 'image/*', ...(extraHeaders || {}) },
     signal,
+    timeout: config.IMAGE_TIMEOUT_MS,
   });
   if (!resp.ok) {
     throw new Error(`Image ${resp.status} for ${url}`);
@@ -178,6 +183,14 @@ function resolveTarget(db, job) {
   if (!job.target_folder_name) throw new Error('new target requires target_folder_name');
   const library = db.prepare('SELECT id, path FROM libraries WHERE id = ?').get(job.target_library_id);
   if (!library) throw new Error(`Target library ${job.target_library_id} no longer exists`);
+  // Creating the folder on a disconnected drive's mount point would hide the
+  // download once the drive is back, and make the scanner take the library for
+  // connected with every other series deleted.
+  const { looksDisconnected } = require('../scanner/libraryScanner'); // lazy, see top of file
+  const hasSeries = db.prepare('SELECT 1 FROM manga WHERE library_id = ? LIMIT 1').get(library.id);
+  if (!fs.existsSync(library.path) || (hasSeries && looksDisconnected(library.path))) {
+    throw new Error(`Library folder is missing or empty, is its drive connected? ${library.path}`);
+  }
   const folder = path.join(library.path, job.target_folder_name);
   fs.mkdirSync(folder, { recursive: true });
   return { folder, isNewSeries: true, libraryId: library.id };
@@ -275,11 +288,11 @@ function pickNextJob(db) {
 
 async function runJob(job) {
   const db = getDb();
-  const source = getSource(job.source);
   const controller = new AbortController();
   _inflight.set(job.id, controller);
 
   try {
+    const source = getSource(job.source); // throws if the source was since removed
     const target = resolveTarget(db, job);
     const filename = job.target_chapter_filename || buildChapterFilename({
       volume: job.chapter_volume,
@@ -287,7 +300,6 @@ async function runJob(job) {
       title:  job.chapter_title,
     });
     const cbzPath = path.join(target.folder, filename);
-    const tmpPath = cbzPath + '.tmp';
 
     // Don't re-download an existing file. The user can delete it manually if
     // they want a fresh copy; this protects against re-runs of the same job.
@@ -343,8 +355,7 @@ async function runJob(job) {
 
     // Atomic write: build the .tmp then rename. The chokidar watcher only
     // sees the final filename; the partial file never gets indexed.
-    zip.writeZip(tmpPath);
-    fs.renameSync(tmpPath, cbzPath);
+    writeZipSafely(zip, cbzPath, '.tmp');
 
     // Re-scan ONLY the destination manga folder (not the whole library) so
     // the new chapter is indexed and viewable immediately. scanMangaDirectory
@@ -399,16 +410,48 @@ async function runJob(job) {
   }
 }
 
+// Put jobs marked 'running' that no worker holds back in the queue.
+function requeueOrphans(db) {
+  const active = [..._inflight.keys()];
+  return db.prepare(`
+    UPDATE download_jobs SET status = 'queued', started_at = NULL
+     WHERE status = 'running' AND id NOT IN (${active.map(() => '?').join(',')})
+  `).run(...active).changes;
+}
+
+// The database couldn't be written (e.g. the disk is full), so a job's state
+// is unknown. Try again later: pump() mostly runs from setImmediate, where a
+// throw would take the whole server down.
+let _retryTimer = null;
+function retryLater() {
+  if (_retryTimer) return;
+  _retryTimer = setTimeout(() => {
+    _retryTimer = null;
+    try { requeueOrphans(getDb()); } catch { /* pump() reports it */ }
+    pump();
+  }, RETRY_DELAY_MS);
+  _retryTimer.unref();
+}
+
 // Pump: while there's room and there are queued jobs, spin up workers.
 function pump() {
   if (!_initialized) return;
-  const db = getDb();
   while (_activeWorkers < _settings.max_concurrent) {
-    const job = pickNextJob(db);
+    let job;
+    try {
+      job = pickNextJob(getDb());
+    } catch (err) {
+      console.error(`[Downloader] Could not read the queue, retrying in ${RETRY_DELAY_MS / 1000}s: ${err.message}`);
+      retryLater();
+      return;
+    }
     if (!job) return;
     _activeWorkers++;
     runJob(job)
-      .catch(err => console.error('[Downloader] runJob threw:', err))
+      .catch(err => {
+        console.error(`[Downloader] Could not record the result of job ${job.id}: ${err.message}`);
+        retryLater();
+      })
       .finally(() => {
         _activeWorkers--;
         // One worker freeing up may unblock the next job.
@@ -426,11 +469,9 @@ function init() {
   // 'queued' so the next pump picks it up. The CBZ for the partial chapter
   // was never renamed off `.tmp`, so it doesn't exist on disk — the worker
   // will start the same chapter over.
-  const recovered = db.prepare(
-    `UPDATE download_jobs SET status = 'queued', started_at = NULL WHERE status = 'running'`
-  ).run();
-  if (recovered.changes > 0) {
-    console.log(`[Downloader] Re-queued ${recovered.changes} interrupted job(s) on startup.`);
+  const recovered = requeueOrphans(db);
+  if (recovered > 0) {
+    console.log(`[Downloader] Re-queued ${recovered} interrupted job(s) on startup.`);
   }
   // Best-effort: clean up any leftover .tmp files in known library paths so
   // they don't accumulate. Bounded to 100 dirs to keep startup snappy.

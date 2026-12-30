@@ -1,4 +1,4 @@
-const fetch = require('node-fetch');
+const fetch = require('../fetch');
 const { createPacer } = require('./_pacer');
 
 // Shared base for the "MangaBox" family of sites (MangaKakalot, Manganato /

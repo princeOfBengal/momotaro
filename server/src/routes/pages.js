@@ -7,7 +7,6 @@ const logger = require('../logger');
 const { getDb } = require('../db/database');
 const { asyncWrapper } = require('../middleware/asyncWrapper');
 const { hiddenLibraryIds, visibleMangaSql } = require('../auth/libraryAccess');
-const { naturalSort } = require('../utils');
 const cbzCache = require('../scanner/cbzCache');
 
 const router = express.Router();
@@ -197,7 +196,9 @@ async function backfillDimsFromDisk(db, chapterId, chapterDir, { extracting = fa
 //
 //   1. Path mismatch — rows written by an older path scheme (ZIP entry names
 //      rather than cache filenames), or a parallel extraction that produced
-//      files we have no rows for. Rebuilt from the on-disk file list.
+//      files we have no rows for. Rebuilt from the on-disk file list, matching
+//      files to rows by page number: a page that failed to extract has no file,
+//      but keeps its row so the pages after it don't shift.
 //   2. Null dimensions — a Phase 1 256 KB header sniff that failed leaves
 //      width/height NULL; re-reading sharp.metadata() off the extracted file
 //      is reliable where the sniff was not.
@@ -213,29 +214,32 @@ async function backfillDimsFromDisk(db, chapterId, chapterDir, { extracting = fa
 // safely (an absent file reads {null,null} → guarded no-op UPDATE).
 async function reconcileCbzPageRowsOnCacheHit(db, chapterId, dir, { extracting }) {
   const rows = db.prepare(
-    'SELECT path, width, height FROM pages WHERE chapter_id = ?'
+    'SELECT page_index, path, width, height FROM pages WHERE chapter_id = ?'
   ).all(chapterId);
-
-  let diskFiles = [];
-  try {
-    diskFiles = fs.readdirSync(dir).filter(f => f !== '.ready' && !f.endsWith('.tmp'));
-  } catch { /* ignore — dir may have been concurrently evicted */ }
-
-  const diskSet = new Set(diskFiles);
-  const pathMismatch = !extracting &&
-    (rows.length !== diskFiles.length || rows.some(r => !diskSet.has(r.path)));
   const hasNullDims = rows.some(r => r.width === null || r.height === null);
 
-  if (pathMismatch && diskFiles.length > 0) {
-    diskFiles.sort(naturalSort);
-    const planned = diskFiles.map((f, i) => ({
-      pageIndex: i,
-      originalName: f,
-      cacheFilename: f,
-      width: null,
-      height: null,
-    }));
-    upsertCbzPageRows(db, chapterId, planned);
+  let diskFiles = new Map(); // page index → filename
+  try {
+    diskFiles = cbzCache.listPageFiles(dir);
+  } catch { /* ignore — dir may have been concurrently evicted */ }
+
+  let pathMismatch = false;
+  if (!extracting && diskFiles.size > 0) {
+    const pageCount = cbzCache.extractedPageCount(dir) ?? Math.max(...diskFiles.keys()) + 1;
+    const rowPaths = new Map(rows.map(r => [r.page_index, r.path]));
+    // Without a file, any name will do as long as it isn't another page's.
+    const planned = Array.from({ length: pageCount }, (_, i) => {
+      const name = diskFiles.get(i) ?? `${String(i + 1).padStart(4, '0')}.jpg`;
+      return { pageIndex: i, originalName: name, cacheFilename: name, width: null, height: null };
+    });
+    pathMismatch = rows.length !== pageCount || planned.some(p =>
+      diskFiles.has(p.pageIndex)
+        ? rowPaths.get(p.pageIndex) !== p.cacheFilename
+        : parseInt(rowPaths.get(p.pageIndex), 10) !== p.pageIndex + 1);
+    if (pathMismatch) upsertCbzPageRows(db, chapterId, planned);
+  }
+
+  if (pathMismatch) {
     await backfillDimsFromDisk(db, chapterId, dir);
   } else if (hasNullDims) {
     await backfillDimsFromDisk(db, chapterId, dir, { extracting });
@@ -569,15 +573,28 @@ router.get('/pages/:id/image', asyncWrapper(async (req, res, next) => {
           });
         }
         // File absent. If the extraction completed (`.ready` present) the page
-        // genuinely failed to extract — 404 so the client stops. Otherwise the
-        // dir was evicted mid-flight; ask the client to retry (it re-extracts).
-        const ready = fs.existsSync(path.join(extraction.dir, '.ready'));
-        if (ready) {
-          console.warn(
-            `[Pages] ${meta.storedPath} of chapter ${meta.chapterId} (${meta.chapterPath}) ` +
-            'is missing from the CBZ cache; it probably failed to extract earlier'
-          );
-          return res.status(404).json({ error: 'Page could not be extracted' });
+        // failed to extract — try that one page again, and 404 if it's really
+        // damaged so the client stops. Otherwise the dir was evicted
+        // mid-flight; ask the client to retry (it re-extracts).
+        const isReady = () => fs.existsSync(path.join(extraction.dir, '.ready'));
+        if (isReady()) {
+          try {
+            const file = await cbzCache.recoverPage(meta.chapterPath, extraction.dir, meta.pageIndex);
+            return res.sendFile(file, {
+              maxAge: 86_400_000,
+              lastModified: true,
+              etag: true,
+              headers: { 'Content-Type': mimeFor(file) },
+            });
+          } catch (recoverErr) {
+            if (isReady()) {
+              console.warn(
+                `[Pages] Page ${meta.pageIndex + 1} of chapter ${meta.chapterId} (${meta.chapterPath}) ` +
+                `could not be extracted: ${recoverErr.message}`
+              );
+              return res.status(404).json({ error: 'Page could not be extracted' });
+            }
+          }
         }
         res.setHeader('Retry-After', '2');
         return res.status(503).json({ error: 'Page no longer available — retry' });

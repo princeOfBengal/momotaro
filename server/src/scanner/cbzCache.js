@@ -5,7 +5,7 @@ const yauzl = require('yauzl');
 const sharp = require('sharp');
 const config = require('../config');
 const logger = require('../logger');
-const { naturalSort, compareByBasename } = require('../utils');
+const { compareByBasename } = require('../utils');
 
 // Per-chapter disk cache for CBZ archives.
 //
@@ -80,6 +80,19 @@ let totalBytes = 0;
 // Per-chapter extraction state. Keyed by chapterDir so concurrent Phase-1
 // callers for the same chapter share a single Phase 1 promise.
 const chapterStates = new Map(); // chapterDir -> ChapterState
+
+// Work still touching a chapter dir that no longer has a state slot: a deletion
+// in progress, or a cancelled extraction finishing its current page. A new
+// extraction of the same dir waits for it, or its files would be deleted or
+// overwritten underneath it.
+const busyDirs = new Map(); // chapterDir -> Promise (never rejects)
+
+function markBusy(chapterDir, work) {
+  const done = Promise.allSettled([busyDirs.get(chapterDir), work]).then(() => {
+    if (busyDirs.get(chapterDir) === done) busyDirs.delete(chapterDir);
+  });
+  busyDirs.set(chapterDir, done);
+}
 
 // Global queue gate for Phase 2 background work — keeps a binge-clicker from
 // spawning unbounded sharp work across the whole library. Each running Phase 2
@@ -156,7 +169,10 @@ function removeFromIndex(chapterDir) {
 
 function evictChapterDir(chapterDir) {
   removeFromIndex(chapterDir);
-  fs.rm(chapterDir, { recursive: true, force: true }, () => {});
+  // The marker goes first, and synchronously: a half-deleted dir must never
+  // look complete, whether to a reopen right now or after a crash.
+  try { fs.unlinkSync(path.join(chapterDir, READY_MARKER)); } catch { /* no marker */ }
+  markBusy(chapterDir, fsp.rm(chapterDir, { recursive: true, force: true }));
 }
 
 // Returns the set of chapterDirs currently mid-extraction (Phase 1 or Phase 2
@@ -461,12 +477,12 @@ async function probeChapterDimensions(cbzPath, entries, plannedPages, signal) {
 // Decompresses one ZIP entry to <chapterDir>/<cacheFilename>, writing via
 // `.tmp` + rename so a crash never leaves a half-written file in place.
 // Resolves with the on-disk size.
-function extractOneEntry(zip, entry, chapterDir, cacheFilename) {
+function extractOneEntry(zip, entry, chapterDir, cacheFilename, tmpSuffix = '.tmp') {
   return new Promise((resolve, reject) => {
     zip.openReadStream(entry, (sErr, stream) => {
       if (sErr) return reject(sErr);
       const target = path.join(chapterDir, cacheFilename);
-      const tmp = target + '.tmp';
+      const tmp = target + tmpSuffix;
       const out = fs.createWriteStream(tmp);
       let written = 0;
       stream.on('data', (c) => { written += c.length; });
@@ -592,18 +608,25 @@ function releaseStateSlot(chapterDir, state) {
 // Returns the number of state slots that were cancelled (0 when there was
 // nothing in flight — common case, callers don't need to gate on it).
 
+// Stop an extraction and free its slot. The worker may still be finishing a
+// page, so the dir stays busy, and is deleted again, once it has stopped.
+function abortExtraction(state, err) {
+  const { chapterDir } = state;
+  state.abortController.abort();
+  state.failed = err;
+  rejectAllWaiters(state, err);
+  dropPhase2Waiter(state);
+  chapterStates.delete(chapterDir);
+  removeFromIndex(chapterDir);
+  markBusy(chapterDir, Promise.allSettled([state.phase1, state.phase2])
+    .then(() => fsp.rm(chapterDir, { recursive: true, force: true })));
+}
+
 function cancelChapter(chapterId, reason = 'Chapter removed') {
   let cancelled = 0;
-  for (const [dir, state] of Array.from(chapterStates)) {
+  for (const state of Array.from(chapterStates.values())) {
     if (state.chapterId !== chapterId) continue;
-    try { state.abortController.abort(); } catch {}
-    const err = makeChapterRemovedError(reason);
-    state.failed = err;
-    rejectAllWaiters(state, err);
-    dropPhase2Waiter(state);
-    chapterStates.delete(dir);
-    removeFromIndex(dir);
-    fs.rm(dir, { recursive: true, force: true }, () => {});
+    abortExtraction(state, makeChapterRemovedError(reason));
     cancelled++;
   }
   return cancelled;
@@ -1023,6 +1046,12 @@ async function ensureChapterExtracted(chapterId, cbzPath, opts = {}) {
   const dir = chapterDirFor(chapterId, stat.mtimeMs);
   const readyPath = path.join(dir, READY_MARKER);
 
+  // From here until the new extraction registers itself in `chapterStates`
+  // there must be no `await`. Several requests often arrive for one uncached
+  // chapter at once (a reader showing a few pages); if one could run between
+  // another's check and its registration, both would extract into this dir,
+  // each deleting the other's files.
+
   // Another caller is mid-extraction for this exact dir. Wait on their state.
   //
   // This MUST be checked before the index/`.ready` probe below. In fast mode the
@@ -1084,21 +1113,19 @@ async function ensureChapterExtracted(chapterId, cbzPath, opts = {}) {
   // dir (the chapterStates guard above handles that case), so a missing marker
   // here genuinely means a completed extraction left corrupt — safe to evict.
   if (index.has(dir)) {
-    try {
-      await fsp.access(readyPath);
+    if (fs.existsSync(readyPath)) {
       touch(dir);
       return { dir, plannedPages: null, freshlyExtracted: false, mode, extracting: false };
-    } catch {
-      // Marker gone — treat as corrupt and re-extract.
-      evictChapterDir(dir);
     }
+    // Marker gone — treat as corrupt and re-extract.
+    evictChapterDir(dir);
   }
 
   // On-disk hit from a previous run that init() hasn't walked yet. This is an
   // active access (a caller is opening the chapter right now), so let `atime`
   // default to now — the marker mtime is only the right seed for init()'s
-  // passive boot-time rebuild.
-  {
+  // passive boot-time rebuild. A busy dir is on its way out, whatever it holds.
+  if (!busyDirs.has(dir)) {
     const readyMeta = readReadyMeta(dir);
     if (readyMeta) {
       const size = Number.isFinite(readyMeta.size) ? readyMeta.size : dirSizeSync(dir);
@@ -1113,25 +1140,34 @@ async function ensureChapterExtracted(chapterId, cbzPath, opts = {}) {
   return runFastExtract({ chapterId, cbzPath, stat, dir, resumePage: opts.resumePage, onPageExtracted, background });
 }
 
+// First step of an extraction, run once its state is registered: wait for
+// earlier work on this dir to stop, then start from an empty folder and reserve
+// its approximate size.
+async function prepareChapterDir(state, reserveBytes) {
+  const { chapterDir, abortController: { signal } } = state;
+  await busyDirs.get(chapterDir);
+  if (signal.aborted) throw makeChapterRemovedError();
+  await fsp.rm(chapterDir, { recursive: true, force: true }).catch(() => {});
+  await fsp.mkdir(chapterDir, { recursive: true });
+  if (signal.aborted) throw makeChapterRemovedError();
+  addToIndex(chapterDir, reserveBytes);
+}
+
 // ── Full (legacy) extraction ──────────────────────────────────────────────
 // Single-shot: extract every entry, write .ready, return. Behaviour-compat
 // with the pre-feature code path.
 
 async function runFullExtract({ chapterId, cbzPath, stat, dir }) {
   cleanupStaleForChapter(chapterId, dir);
-  await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
-  await fsp.mkdir(dir, { recursive: true });
 
   const state = buildState({ chapterId, cbzPath, chapterDir: dir, totalPages: 0 });
   chapterStates.set(dir, state);
-  // Reserve approximate size so a parallel chapter-open can't evict us
-  // mid-extract.
-  addToIndex(dir, stat.size);
 
   const startedAt = Date.now();
   let zip;
   const phase2 = (async () => {
     try {
+      await prepareChapterDir(state, stat.size);
       const planned = await planChapterPages(cbzPath);
       zip = planned.zip;
       const { entries, plannedPages } = planned;
@@ -1186,17 +1222,15 @@ async function runFullExtract({ chapterId, cbzPath, stat, dir }) {
 
 async function runFastExtract({ chapterId, cbzPath, stat, dir, resumePage, onPageExtracted, background = false }) {
   cleanupStaleForChapter(chapterId, dir);
-  await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
-  await fsp.mkdir(dir, { recursive: true });
 
   const state = buildState({ chapterId, cbzPath, chapterDir: dir, totalPages: 0, onPageExtracted, background });
   chapterStates.set(dir, state);
-  addToIndex(dir, stat.size);
 
   const startedAt = Date.now();
   const phase1 = (async () => {
     let zip;
     try {
+      await prepareChapterDir(state, stat.size);
       const planned = await planChapterPages(cbzPath);
       zip = planned.zip;
       const { entries, plannedPages } = planned;
@@ -1387,12 +1421,56 @@ function prioritizePages(chapterId, pageIndices) {
  */
 async function getCbzPageFile(chapterId, cbzPath, pageIndex) {
   const { dir } = await ensureChapterExtracted(chapterId, cbzPath, { mode: 'full' });
-  const files = fs.readdirSync(dir).filter(f => f !== READY_MARKER && !f.endsWith('.tmp'));
-  files.sort(naturalSort);
-  if (pageIndex < 0 || pageIndex >= files.length) {
-    throw new Error(`Page index ${pageIndex} out of range (0..${files.length - 1})`);
+  // By number, not position: a page that failed to extract leaves a gap.
+  const file = listPageFiles(dir).get(pageIndex);
+  return file ? path.join(dir, file) : recoverPage(cbzPath, dir, pageIndex);
+}
+
+/** Extracted pages in a chapter dir: page index → filename ("0007.jpg" is 6). */
+function listPageFiles(chapterDir) {
+  const files = new Map();
+  for (const f of fs.readdirSync(chapterDir)) {
+    const n = parseInt(f, 10);
+    if (n > 0 && !f.endsWith('.tmp')) files.set(n - 1, f);
   }
-  return path.join(dir, files[pageIndex]);
+  return files;
+}
+
+/** Page count of a finished extraction, or null if unknown (old markers). */
+function extractedPageCount(chapterDir) {
+  return readReadyMeta(chapterDir)?.pages ?? null;
+}
+
+const recovering = new Map(); // `${chapterDir}|${pageIndex}` -> Promise<string>
+
+/**
+ * Extract one page missing from an otherwise finished chapter dir, because it
+ * failed during the extraction. Resolves with its path. A damaged page fails
+ * again; one that hit a passing error (e.g. a full disk) comes back.
+ */
+function recoverPage(cbzPath, chapterDir, pageIndex) {
+  const key = `${chapterDir}|${pageIndex}`;
+  let p = recovering.get(key);
+  if (!p) {
+    p = extractMissingPage(cbzPath, chapterDir, pageIndex).finally(() => recovering.delete(key));
+    recovering.set(key, p);
+  }
+  return p;
+}
+
+async function extractMissingPage(cbzPath, chapterDir, pageIndex) {
+  const { zip, entries, plannedPages } = await planChapterPages(cbzPath);
+  try {
+    const entry = entries[pageIndex];
+    if (!entry) throw new Error(`Page index ${pageIndex} out of range (0..${entries.length - 1})`);
+    const { cacheFilename } = plannedPages[pageIndex];
+    // Its own temp name, in case the chapter is evicted and re-extracted meanwhile.
+    const bytes = await extractOneEntry(zip, entry, chapterDir, cacheFilename, '.recover.tmp');
+    updateIndexSize(chapterDir, (index.get(chapterDir)?.size ?? 0) + bytes);
+    return path.join(chapterDir, cacheFilename);
+  } finally {
+    zip.close();
+  }
 }
 
 /**
@@ -1456,11 +1534,9 @@ function init(limitBytes) {
 function wipe() {
   // Abort every in-flight extraction first so Phase 2 doesn't re-create
   // directories we're about to wipe.
-  for (const [, state] of chapterStates) {
-    try { state.abortController.abort(); } catch {}
-    rejectAllWaiters(state, makeChapterRemovedError('Cache wiped'));
+  for (const state of Array.from(chapterStates.values())) {
+    abortExtraction(state, makeChapterRemovedError('Cache wiped'));
   }
-  chapterStates.clear();
 
   const root = config.CBZ_CACHE_DIR;
   try {
@@ -1493,6 +1569,9 @@ function stats() {
 module.exports = {
   ensureChapterExtracted,
   getCbzPageFile,
+  listPageFiles,
+  extractedPageCount,
+  recoverPage,
   waitForPageFile,
   prioritizePages,
   cancelChapter,

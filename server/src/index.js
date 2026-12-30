@@ -1,5 +1,6 @@
 const logger = require('./logger');
 logger.install();
+require('./crashReport').install();
 
 const express = require('express');
 const cors = require('cors');

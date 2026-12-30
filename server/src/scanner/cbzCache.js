@@ -4,6 +4,7 @@ const path = require('path');
 const yauzl = require('yauzl');
 const sharp = require('sharp');
 const config = require('../config');
+const logger = require('../logger');
 const { naturalSort, compareByBasename } = require('../utils');
 
 // Per-chapter disk cache for CBZ archives.
@@ -58,6 +59,9 @@ const PHASE2_CONCURRENCY        = Number.isFinite(config.CBZ_PHASE2_CONCURRENCY)
 const PAGE_WAIT_TIMEOUT_MS      = config.CBZ_PAGE_WAIT_TIMEOUT_MS;
 const PHASE2_RESTAT_INTERVAL    = config.CBZ_PHASE2_RESTAT_INTERVAL;
 const MAX_WAITERS_PER_CHAPTER   = 32;
+// Failed pages logged one by one per chapter; the rest are only counted, so a
+// full disk or a badly damaged archive can't flood the log.
+const MAX_PAGE_FAILURE_LOGS     = 5;
 
 // Mutable at runtime via setLimitBytes() so the user can reconfigure from
 // Settings without restarting the server.
@@ -371,9 +375,13 @@ function openZip(cbzPath) {
   });
 }
 
+// Returns { dims, firstError }: `dims` maps pageIndex to { width, height }, and
+// `firstError` is the first reason a page could not be measured, for the log.
+
 async function probeChapterDimensions(cbzPath, entries, plannedPages, signal) {
-  if (signal?.aborted) return new Map();
   const dims = new Map(); // pageIndex -> { width, height }
+  let firstError = null;
+  if (signal?.aborted) return { dims, firstError };
 
   async function probeOne(zip, i) {
     if (signal?.aborted) return;
@@ -419,7 +427,8 @@ async function probeChapterDimensions(cbzPath, entries, plannedPages, signal) {
         width:  meta.width  || null,
         height: meta.height || null,
       });
-    } catch {
+    } catch (err) {
+      firstError ||= err;
       dims.set(pageIdx, { width: null, height: null });
     }
   }
@@ -431,7 +440,7 @@ async function probeChapterDimensions(cbzPath, entries, plannedPages, signal) {
       let zip;
       // Dimensions are best-effort: pages this worker would have probed go to
       // the others, and any left over are filled in after extraction.
-      try { zip = await openZip(cbzPath); } catch { return; }
+      try { zip = await openZip(cbzPath); } catch (err) { firstError ||= err; return; }
       zip.on('error', () => {}); // only a failed close can raise this
       try {
         while (tasks.length) {
@@ -445,7 +454,7 @@ async function probeChapterDimensions(cbzPath, entries, plannedPages, signal) {
     })
   );
 
-  return dims;
+  return { dims, firstError };
 }
 
 // ── Single-entry extract helper ───────────────────────────────────────────
@@ -508,9 +517,10 @@ function makePageExtractFailedError(cause) {
 // the state's phase2 promise settles (success or abort) and the dir is
 // either fully extracted or cleaned up.
 
-function buildState({ chapterId, chapterDir, totalPages, onPageExtracted = null, background = false }) {
+function buildState({ chapterId, cbzPath, chapterDir, totalPages, onPageExtracted = null, background = false }) {
   return {
     chapterId,
+    label: `chapter ${chapterId} (${cbzPath})`, // names the chapter in logs
     chapterDir,
     totalPages,
     // True when this extraction was kicked off by the reader's next-chapter
@@ -533,6 +543,16 @@ function buildState({ chapterId, chapterDir, totalPages, onPageExtracted = null,
     // failure never breaks extraction forward progress.
     onPageExtracted,
   };
+}
+
+// A chapter removed mid-extraction is routine, whatever error it surfaces as
+// (e.g. ENOENT from its deleted folder); anything else is a real failure.
+function logExtractionFailure(state, err) {
+  if (state.abortController.signal.aborted || isChapterRemovedError(err)) {
+    logger.debug(`[CBZ Cache] Stopped extracting ${state.label}: ${err.message}`);
+  } else {
+    console.warn(`[CBZ Cache] Extracting ${state.label} failed: ${err.message}`);
+  }
 }
 
 function rejectAllWaiters(state, err) {
@@ -765,6 +785,7 @@ async function runPhase2({ state, cbzPath, baseStat }) {
   await acquirePhase2Slot(state);
   try {
     if (signal.aborted) throw makeChapterRemovedError();
+    const startedAt = Date.now(); // after the slot wait, so it times real work
 
     // Open a fresh zip handle for Phase 2 — Phase 1's handle is closed by the
     // time we get here (it's released eagerly after the prefix extract so the
@@ -873,6 +894,12 @@ async function runPhase2({ state, cbzPath, baseStat }) {
         // continue — one bad page must not poison the rest of the chapter.
         const failErr = makePageExtractFailedError(e);
         state.failedPages.set(cacheFilename, failErr);
+        if (state.failedPages.size <= MAX_PAGE_FAILURE_LOGS) {
+          console.warn(
+            `[CBZ Cache] Page ${i + 1} ("${entries[i].fileName}") of ${state.label} ` +
+            `failed to extract: ${e.message}`
+          );
+        }
         const list = state.pageWaiters.get(cacheFilename);
         if (list) {
           state.pageWaiters.delete(cacheFilename);
@@ -919,7 +946,9 @@ async function runPhase2({ state, cbzPath, baseStat }) {
     // Reconcile reserved size with reality.
     updateIndexSize(chapterDir, realSize);
     evictIfNeeded(chapterDir);
+    logger.debug(`[CBZ Cache] Finished extracting ${state.label} in ${Date.now() - startedAt} ms`);
   } catch (err) {
+    logExtractionFailure(state, err);
     state.failed = err;
     rejectAllWaiters(state, err);
     // If we aborted because the chapter row went away or the archive vanished,
@@ -931,6 +960,11 @@ async function runPhase2({ state, cbzPath, baseStat }) {
     }
     throw err;
   } finally {
+    if (state.failedPages.size > MAX_PAGE_FAILURE_LOGS) {
+      console.warn(
+        `[CBZ Cache] ${state.failedPages.size} of ${state.totalPages} pages of ${state.label} failed to extract`
+      );
+    }
     try { if (zip) zip.close(); } catch {}
     releaseStateSlot(chapterDir, state);
     releasePhase2Slot(state);
@@ -1088,12 +1122,13 @@ async function runFullExtract({ chapterId, cbzPath, stat, dir }) {
   await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
   await fsp.mkdir(dir, { recursive: true });
 
-  const state = buildState({ chapterId, chapterDir: dir, totalPages: 0 });
+  const state = buildState({ chapterId, cbzPath, chapterDir: dir, totalPages: 0 });
   chapterStates.set(dir, state);
   // Reserve approximate size so a parallel chapter-open can't evict us
   // mid-extract.
   addToIndex(dir, stat.size);
 
+  const startedAt = Date.now();
   let zip;
   const phase2 = (async () => {
     try {
@@ -1115,8 +1150,10 @@ async function runFullExtract({ chapterId, cbzPath, stat, dir }) {
       );
       updateIndexSize(dir, realSize);
       evictIfNeeded(dir);
+      logger.debug(`[CBZ Cache] Extracted ${state.label}: ${entries.length} pages in ${Date.now() - startedAt} ms`);
       return { plannedPages };
     } catch (err) {
+      logExtractionFailure(state, err);
       state.failed = err;
       rejectAllWaiters(state, err);
       // Reclaim the reserved bytes and drop the partial dir for ANY failure,
@@ -1152,10 +1189,11 @@ async function runFastExtract({ chapterId, cbzPath, stat, dir, resumePage, onPag
   await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
   await fsp.mkdir(dir, { recursive: true });
 
-  const state = buildState({ chapterId, chapterDir: dir, totalPages: 0, onPageExtracted, background });
+  const state = buildState({ chapterId, cbzPath, chapterDir: dir, totalPages: 0, onPageExtracted, background });
   chapterStates.set(dir, state);
   addToIndex(dir, stat.size);
 
+  const startedAt = Date.now();
   const phase1 = (async () => {
     let zip;
     try {
@@ -1165,12 +1203,19 @@ async function runFastExtract({ chapterId, cbzPath, stat, dir, resumePage, onPag
       state.totalPages = entries.length;
 
       // Dim probe across every entry — cheap stream sniff, no disk writes.
-      const dims = await probeChapterDimensions(cbzPath, entries, plannedPages, state.abortController.signal);
+      const { dims, firstError } = await probeChapterDimensions(cbzPath, entries, plannedPages, state.abortController.signal);
       if (state.abortController.signal.aborted) throw makeChapterRemovedError();
       const plannedWithDims = plannedPages.map(p => ({
         ...p,
         ...(dims.get(p.pageIndex) || { width: null, height: null }),
       }));
+      const unmeasured = plannedWithDims.filter(p => !p.width || !p.height).length;
+      if (unmeasured > 0) {
+        console.warn(
+          `[CBZ Cache] ${unmeasured} of ${entries.length} pages of ${state.label} could not be measured ` +
+          `before extraction${firstError ? ` (${firstError.message})` : ''}; retrying from the extracted files`
+        );
+      }
 
       // Build the prefix set: the first FAST_PREFIX entries, plus a small
       // window around the resume page when supplied.
@@ -1201,8 +1246,13 @@ async function runFastExtract({ chapterId, cbzPath, stat, dir, resumePage, onPag
       try { zip.close(); } catch {}
       zip = null;
 
+      logger.debug(
+        `[CBZ Cache] Prepared ${state.label}: ${prefixSet.size} of ${entries.length} pages ` +
+        `extracted in ${Date.now() - startedAt} ms`
+      );
       return { plannedPages: plannedWithDims };
     } catch (err) {
+      logExtractionFailure(state, err);
       state.failed = err;
       rejectAllWaiters(state, err);
       try { if (zip) zip.close(); } catch {}
@@ -1422,6 +1472,15 @@ function wipe() {
   totalBytes = 0;
 }
 
+/** Chapters being extracted right now, for the crash report. */
+function activeExtractions() {
+  return Array.from(chapterStates.values(), s => ({
+    label: s.label,
+    extracted: s.extracted.size,
+    total: s.totalPages,
+  }));
+}
+
 function stats() {
   return {
     size_bytes: totalBytes,
@@ -1443,6 +1502,7 @@ module.exports = {
   wipe,
   sweepOlderThan,
   stats,
+  activeExtractions,
   setLimitBytes,
   DEFAULT_CACHE_LIMIT_BYTES,
   // Exposed so route handlers can route 'CHAPTER_REMOVED' / 'ARCHIVE_REMOVED'

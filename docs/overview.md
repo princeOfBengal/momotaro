@@ -41,7 +41,8 @@ momotaro/
 │       ├── index.js              # App entry point + graceful shutdown
 │       ├── config.js             # Env-var configuration
 │       ├── utils.js              # Shared helpers (`safeJsonParse`, `csvEscape`, `formatUnix`, `getSetting` / `setSetting`)
-│       ├── logger.js             # Console interceptor → in-memory log ring buffer (2000 entries)
+│       ├── logger.js             # Console interceptor → in-memory log ring buffer (2000 entries), `LOG_LEVEL` filter
+│       ├── crashReport.js        # Logs the chapters being extracted when the server crashes
 │       ├── genresCache.js        # In-memory payload cache backing /api/genres
 │       ├── db/database.js        # SQLite init + migrations
 │       ├── routes/               # API route handlers (library, chapters, pages, progress, settings, metadata, optimize, admin, adminAuth, gallery, config, sources, pairing, network, users, userPreferences, appVersion)
@@ -150,3 +151,4 @@ docker volume rm momotaro_data
 | `HOME_WARM_WINDOW_MS` | `604800000` (7 d) | Only warm users seen within this window. A user who hasn't opened Home in this long drops out of the warm set until their next visit. |
 | `HOME_WARM_MAX_USERS` | `8` | Cap on how many users are warmed per pass (most-recently-seen first), bounding warmer fan-out on large multi-user instances. |
 | `REQUEST_DELAY_MS` | `700` | Legacy minimum delay floor; the AniList integration now reads `X-RateLimit-Limit` and adapts spacing per response (default range 700–5 000 ms). |
+| `LOG_LEVEL` | `info` | Least severe messages to log: `debug`, `info`, `warn` or `error`. `debug` adds chapter opens, extraction timings and cache hits. |

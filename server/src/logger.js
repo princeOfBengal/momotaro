@@ -1,7 +1,16 @@
 const util = require('util');
+const config = require('./config');
 
 const MAX_ENTRIES = 2000;
 const buffer = [];
+
+const LEVELS = ['debug', 'info', 'warn', 'error'];
+const levelIsValid = LEVELS.includes(config.LOG_LEVEL);
+const threshold = LEVELS.indexOf(levelIsValid ? config.LOG_LEVEL : 'info');
+
+function isEnabled(level) {
+  return LEVELS.indexOf(level) >= threshold;
+}
 
 function formatArgs(args) {
   return args
@@ -26,10 +35,25 @@ let installed = false;
 function install() {
   if (installed) return;
   installed = true;
-  console.log   = (...args) => { record('info',  args); original.log(...args); };
-  console.info  = (...args) => { record('info',  args); original.info(...args); };
-  console.warn  = (...args) => { record('warn',  args); original.warn(...args); };
-  console.error = (...args) => { record('error', args); original.error(...args); };
+  const intercept = (level, write) => (...args) => {
+    if (!isEnabled(level)) return;
+    record(level, args);
+    write(...args);
+  };
+  console.log   = intercept('info',  original.log);
+  console.info  = intercept('info',  original.info);
+  console.warn  = intercept('warn',  original.warn);
+  console.error = intercept('error', original.error);
+  if (!levelIsValid) {
+    console.warn(`[Server] Unknown LOG_LEVEL "${config.LOG_LEVEL}", using "info". Valid levels: ${LEVELS.join(', ')}`);
+  }
+}
+
+// Troubleshooting detail, only logged when LOG_LEVEL=debug.
+function debug(...args) {
+  if (!isEnabled('debug')) return;
+  record('debug', args);
+  original.log(...args);
 }
 
 function getEntries() {
@@ -42,4 +66,4 @@ function formatAsText(entries) {
     .join('\n');
 }
 
-module.exports = { install, getEntries, formatAsText, MAX_ENTRIES };
+module.exports = { install, debug, getEntries, formatAsText, MAX_ENTRIES };

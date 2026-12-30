@@ -263,6 +263,7 @@ Available environment variables:
 | `PORT` | `3000` | Internal port the server listens on |
 | `SCAN_ON_STARTUP` | `true` | Automatically scan library when the container starts |
 | `REQUEST_DELAY_MS` | `700` | Floor delay (ms) between AniList API requests; the runtime adapts upward based on AniList's rate-limit headers. |
+| `LOG_LEVEL` | `info` | Least severe messages to log: `debug`, `info`, `warn` or `error`. `debug` adds chapter opens, extraction timings and cache hits. |
 
 ## Development
 

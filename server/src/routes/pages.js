@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
 const config = require('../config');
+const logger = require('../logger');
 const { getDb } = require('../db/database');
 const { asyncWrapper } = require('../middleware/asyncWrapper');
 const { hiddenLibraryIds, visibleMangaSql } = require('../auth/libraryAccess');
@@ -42,8 +43,8 @@ async function readImageDimensions(absPath) {
   try {
     const meta = await sharp(absPath).metadata();
     return { width: meta.width || null, height: meta.height || null };
-  } catch {
-    return { width: null, height: null };
+  } catch (err) {
+    return { width: null, height: null, error: err };
   }
 }
 
@@ -159,7 +160,10 @@ function makeDimReprobeHook(db, chapterId) {
 // off the already-extracted files on disk. Used by the full-extract path
 // (which doesn't probe dims at Phase 1) to maintain the existing scanner
 // invariant that folder-chapter dims are populated. Runs in one transaction.
-async function backfillDimsFromDisk(db, chapterId, chapterDir) {
+//
+// `extracting` means some files are legitimately missing, so failures to read
+// them are expected and not logged.
+async function backfillDimsFromDisk(db, chapterId, chapterDir, { extracting = false } = {}) {
   const rows = db.prepare(
     'SELECT id, path FROM pages WHERE chapter_id = ? AND (width IS NULL OR height IS NULL) ORDER BY page_index ASC'
   ).all(chapterId);
@@ -169,6 +173,13 @@ async function backfillDimsFromDisk(db, chapterId, chapterDir) {
     rows,
     r => readImageDimensions(path.join(chapterDir, r.path))
   );
+  const failed = dims.findIndex(d => d.error);
+  if (failed !== -1 && !extracting) {
+    console.warn(
+      `[Pages] ${dims.filter(d => d.error).length} page(s) of chapter ${chapterId} could not be measured ` +
+      `(first: ${rows[failed].path}: ${dims[failed].error.message})`
+    );
+  }
   // The `(width IS NULL OR height IS NULL)` guard keeps this one-way: it can
   // only fill unknowns, never overwrite a value another writer set between the
   // SELECT above and now (e.g. the Phase 2 makeDimReprobeHook landing real dims
@@ -227,7 +238,7 @@ async function reconcileCbzPageRowsOnCacheHit(db, chapterId, dir, { extracting }
     upsertCbzPageRows(db, chapterId, planned);
     await backfillDimsFromDisk(db, chapterId, dir);
   } else if (hasNullDims) {
-    await backfillDimsFromDisk(db, chapterId, dir);
+    await backfillDimsFromDisk(db, chapterId, dir, { extracting });
   }
 }
 
@@ -307,6 +318,7 @@ router.get('/chapters/:id/pages', asyncWrapper(async (req, res) => {
     const onPageExtracted = mode === 'fast'
       ? makeDimReprobeHook(db, chapter.id)
       : undefined;
+    const startedAt = Date.now();
     let extraction;
     try {
       extraction = await cbzCache.ensureChapterExtracted(chapter.id, chapter.path, {
@@ -324,6 +336,12 @@ router.get('/chapters/:id/pages', asyncWrapper(async (req, res) => {
       }
       throw err;
     }
+
+    logger.debug(
+      `[Pages] ${prefetchFlag(req) ? 'Prefetched' : 'Opened'} chapter ${chapter.id} (${chapter.path}) ` +
+      `in ${mode} mode, ${extraction.freshlyExtracted ? 'newly extracted'
+        : extraction.extracting ? 'extraction already running' : 'cache hit'}, ${Date.now() - startedAt} ms`
+    );
 
     if (extraction.freshlyExtracted && extraction.plannedPages) {
       // Stable-id rebuild: upsert keyed on (chapter_id, page_index).
@@ -527,6 +545,7 @@ router.get('/pages/:id/image', asyncWrapper(async (req, res, next) => {
         return res.status(410).json({ error: 'Chapter was removed' });
       }
       if (err.code === 'PAGE_WAIT_TIMEOUT' || err.code === 'WAITER_OVERLOAD') {
+        logger.debug(`[Pages] ${meta.storedPath} of chapter ${meta.chapterId} (${meta.chapterPath}) not ready: ${err.message}`);
         res.setHeader('Retry-After', '2');
         return res.status(503).json({ error: 'Page still extracting — try again' });
       }
@@ -534,6 +553,7 @@ router.get('/pages/:id/image', asyncWrapper(async (req, res, next) => {
         // This page's zip entry could not be extracted (corrupt entry / read
         // error). Phase 2 won't retry it, so 404 rather than 503 — the client
         // should stop retrying and show a broken page, not spin forever.
+        // cbzCache has already logged the cause.
         return res.status(404).json({ error: 'Page could not be extracted' });
       }
       if (err.code === 'NO_ACTIVE_EXTRACTION') {
@@ -553,6 +573,10 @@ router.get('/pages/:id/image', asyncWrapper(async (req, res, next) => {
         // dir was evicted mid-flight; ask the client to retry (it re-extracts).
         const ready = fs.existsSync(path.join(extraction.dir, '.ready'));
         if (ready) {
+          console.warn(
+            `[Pages] ${meta.storedPath} of chapter ${meta.chapterId} (${meta.chapterPath}) ` +
+            'is missing from the CBZ cache; it probably failed to extract earlier'
+          );
           return res.status(404).json({ error: 'Page could not be extracted' });
         }
         res.setHeader('Retry-After', '2');

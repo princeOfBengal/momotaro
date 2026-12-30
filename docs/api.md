@@ -1636,7 +1636,7 @@ Implemented in [server/src/admin/dataCleanup.js](../server/src/admin/dataCleanup
 
 ### System Logs
 
-`console.log`, `console.info`, `console.warn`, and `console.error` are intercepted at server startup by [server/src/logger.js](../server/src/logger.js) and mirrored into an in-memory ring buffer. Output continues to stream to stdout/stderr as before; the buffer only adds a readable record that the UI can fetch or export. The buffer holds the most recent **2000** entries and is process-local — it resets on every server restart.
+`console.log`, `console.info`, `console.warn`, and `console.error` are intercepted at server startup by [server/src/logger.js](../server/src/logger.js) and mirrored into an in-memory ring buffer. Output continues to stream to stdout/stderr as before; the buffer only adds a readable record that the UI can fetch or export. The buffer holds the most recent **2000** entries and is process-local — it resets on every server restart. Messages below `LOG_LEVEL` (default `info`) are neither printed nor buffered.
 
 **`GET /api/admin/logs` response `data` shape:**
 
@@ -1651,7 +1651,7 @@ Implemented in [server/src/admin/dataCleanup.js](../server/src/admin/dataCleanup
 }
 ```
 
-`level` is one of `info` (covers `console.log` / `console.info`), `warn`, or `error`. Entries are returned oldest-first in insertion order.
+`level` is one of `debug` (only with `LOG_LEVEL=debug`), `info` (covers `console.log` / `console.info`), `warn`, or `error`. Entries are returned oldest-first in insertion order.
 
 **`GET /api/admin/logs/export`** responds with:
 

@@ -17,7 +17,15 @@ services:
     environment:
       - SCAN_ON_STARTUP=true
       - REQUEST_DELAY_MS=700
+      # Set to debug to log chapter opens, extraction timings and cache hits.
+      - LOG_LEVEL=${LOG_LEVEL:-info}
     restart: unless-stopped
+    # Keep at most 50 MB of container logs.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
       interval: 30s

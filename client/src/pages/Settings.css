@@ -572,6 +572,7 @@
   flex-shrink: 0;
   min-width: 46px;
 }
+.logs-level-debug { color: var(--text-muted); }
 .logs-level-info  { color: var(--accent); }
 .logs-level-warn  { color: #f2a93b; }
 .logs-level-error { color: #f44336; }

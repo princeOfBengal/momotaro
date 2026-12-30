@@ -33,6 +33,10 @@ module.exports = {
 
   REQUEST_DELAY_MS: parseInt(process.env.REQUEST_DELAY_MS || '700', 10),
 
+  // Least severe messages to log: debug, info, warn or error. `debug` adds
+  // chapter opens, extraction timings and cache hits.
+  LOG_LEVEL: (process.env.LOG_LEVEL || 'info').trim().toLowerCase(),
+
   // ── DB memory management ────────────────────────────────────────────────
   // How often to run `PRAGMA shrink_memory`, which hands SQLite's idle page
   // cache back to the OS. Default `0` = never: the page cache is already hard-

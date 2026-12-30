@@ -96,6 +96,20 @@ function naturalSort(a, b) {
 }
 
 /**
+ * True when a library folder shows no series at all: missing, unreadable or
+ * empty. That is how a disconnected drive or share looks, so nothing under it
+ * may be treated as deleted — removing a series also deletes its reading
+ * progress. Clearing out a library for good is done by deleting it in the app.
+ */
+function looksDisconnected(libraryPath) {
+  try {
+    return !fs.readdirSync(libraryPath, { withFileTypes: true }).some(e => e.isDirectory());
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Delete a manga record with its covers and saved metadata.
  * CASCADE on the DB handles chapters / pages / progress automatically.
  *
@@ -199,8 +213,10 @@ async function scanLibrary(library, { force = false, _fromFullScan = false } = {
     console.log(`[Scanner] Scanning library "${library.name}": ${library.path}`);
 
     if (!fs.existsSync(library.path)) {
-      console.warn(`[Scanner] Library path does not exist: ${library.path}`);
-      fs.mkdirSync(library.path, { recursive: true });
+      // Not created here: on the next scan an empty folder would look like
+      // every series had been deleted.
+      scanState.lastError = `Library folder not found: ${library.path}`;
+      console.warn(`[Scanner] Library path does not exist: ${library.path}. Keeping its series.`);
       return;
     }
 
@@ -243,11 +259,19 @@ async function scanLibrary(library, { force = false, _fromFullScan = false } = {
     const libraryManga = db.prepare(
       'SELECT id, path, cover_image FROM manga WHERE library_id = ?'
     ).all(library.id);
-    for (const m of libraryManga) {
-      if (!fs.existsSync(m.path)) {
-        await removeManga(db, m);
-        console.log(`[Scanner] Removed deleted manga: ${path.basename(m.path)}`);
-      }
+    const gone = libraryManga.filter(m => !fs.existsSync(m.path));
+    // Checked after listing what's gone, so a drive lost mid-scan counts too.
+    if (gone.length > 0 && looksDisconnected(library.path)) {
+      scanState.lastError = `No series folders found in ${library.path}`;
+      console.warn(
+        `[Scanner] No series folders found in ${library.path}; is its drive connected? ` +
+        `Keeping the ${gone.length} series of "${library.name}".`
+      );
+      return;
+    }
+    for (const m of gone) {
+      await removeManga(db, m);
+      console.log(`[Scanner] Removed deleted manga: ${path.basename(m.path)}`);
     }
 
     // Single grouped rollup for every manga in this library — runs one
@@ -488,7 +512,11 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
   let entries;
   try {
     entries = fs.readdirSync(mangaPath);
-  } catch {
+  } catch (err) {
+    if (existing && (err.code !== 'ENOENT' || looksDisconnected(path.dirname(mangaPath)))) {
+      console.warn(`[Scanner] Cannot read "${folderName}", keeping it as it was: ${err.message}`);
+      return;
+    }
     const mangaRecord = db.prepare('SELECT id, cover_image FROM manga WHERE id = ?').get(mangaId);
     if (mangaRecord) await removeManga(db, mangaRecord);
     if (source) {
@@ -497,10 +525,11 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
     return;
   }
 
+  const unreadable = new Set();
   const chapterEntries = entries
     .filter(name => {
       const full = path.join(mangaPath, name);
-      try { return detectChapterType(full) !== null; } catch { return false; }
+      try { return detectChapterType(full) !== null; } catch { unreadable.add(name); return false; }
     })
     .sort(naturalSort);
 
@@ -513,7 +542,13 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
   const dbChapters = db.prepare(
     'SELECT id, folder_name, type, number, number_end, volume, volume_end, extra_label FROM chapters WHERE manga_id = ?'
   ).all(mangaId);
-  const stale = dbChapters.filter(row => !scannedSet.has(row.folder_name));
+  // A chapter that is listed but can't be read (I/O error, drive just lost) is
+  // still there: leave it for the next scan rather than deleting it.
+  const stale = dbChapters.filter(row => !scannedSet.has(row.folder_name) && !unreadable.has(row.folder_name));
+  if (stale.length < dbChapters.length && chapterEntries.length === 0) {
+    console.warn(`[Scanner] No chapter of "${folderName}" can be read right now, keeping it as it was`);
+    return;
+  }
   if (stale.length > 0) {
     const cbzIds = stale.filter(r => r.type === 'cbz').map(r => r.id);
     if (cbzIds.length > 0) cbzCache.cancelChapters(cbzIds, 'Chapter removed by scanner');
@@ -760,4 +795,4 @@ function cleanTitle(folderName) {
     .trim();
 }
 
-module.exports = { runFullScan, scanLibrary, scanMangaDirectory, getScanStatus, cleanTitle };
+module.exports = { runFullScan, scanLibrary, scanMangaDirectory, getScanStatus, cleanTitle, looksDisconnected };

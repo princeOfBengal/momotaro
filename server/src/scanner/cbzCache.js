@@ -354,14 +354,28 @@ function planChapterPages(cbzPath) {
 // trade-off is that we touch every entry twice (probe + later extract) but
 // only the second pass writes bytes to disk.
 //
+// Each worker opens the archive for itself. yauzl queues the reads of one open
+// archive, and destroying a stream whose read is still queued behind another
+// stream's crashes the process (uncatchable TypeError in yauzl 3.4.0). With one
+// stream at a time per handle, a stream's read never has to queue.
+//
 // `signal` is an AbortSignal that aborts the work if the chapter is
 // cancelled (manga deleted while we're probing).
 
-async function probeChapterDimensions(zip, entries, plannedPages, signal) {
+function openZip(cbzPath) {
+  return new Promise((resolve, reject) => {
+    yauzl.open(cbzPath, { lazyEntries: true, autoClose: false }, (err, zip) => {
+      if (err || !zip) return reject(err || new Error('zip open failed'));
+      resolve(zip);
+    });
+  });
+}
+
+async function probeChapterDimensions(cbzPath, entries, plannedPages, signal) {
   if (signal?.aborted) return new Map();
   const dims = new Map(); // pageIndex -> { width, height }
 
-  async function probeOne(i) {
+  async function probeOne(zip, i) {
     if (signal?.aborted) return;
     const entry = entries[i];
     const pageIdx = plannedPages[i].pageIndex;
@@ -414,10 +428,19 @@ async function probeChapterDimensions(zip, entries, plannedPages, signal) {
   const tasks = entries.map((_, i) => i);
   await Promise.all(
     Array.from({ length: Math.min(DIM_PROBE_CONCURRENCY, tasks.length) }, async () => {
-      while (tasks.length) {
-        const i = tasks.shift();
-        if (i === undefined) break;
-        await probeOne(i);
+      let zip;
+      // Dimensions are best-effort: pages this worker would have probed go to
+      // the others, and any left over are filled in after extraction.
+      try { zip = await openZip(cbzPath); } catch { return; }
+      zip.on('error', () => {}); // only a failed close can raise this
+      try {
+        while (tasks.length) {
+          const i = tasks.shift();
+          if (i === undefined) break;
+          await probeOne(zip, i);
+        }
+      } finally {
+        zip.close();
       }
     })
   );
@@ -746,12 +769,7 @@ async function runPhase2({ state, cbzPath, baseStat }) {
     // Open a fresh zip handle for Phase 2 — Phase 1's handle is closed by the
     // time we get here (it's released eagerly after the prefix extract so the
     // file descriptor isn't held while we wait for the Phase 2 slot).
-    zip = await new Promise((res, rej) => {
-      yauzl.open(cbzPath, { lazyEntries: true, autoClose: false }, (e, z) => {
-        if (e || !z) return rej(e || new Error('zip open failed'));
-        res(z);
-      });
-    });
+    zip = await openZip(cbzPath);
 
     // Re-enumerate entries (cheap — central directory walk only) so we have a
     // fresh handle per entry for openReadStream.
@@ -1147,7 +1165,7 @@ async function runFastExtract({ chapterId, cbzPath, stat, dir, resumePage, onPag
       state.totalPages = entries.length;
 
       // Dim probe across every entry — cheap stream sniff, no disk writes.
-      const dims = await probeChapterDimensions(zip, entries, plannedPages, state.abortController.signal);
+      const dims = await probeChapterDimensions(cbzPath, entries, plannedPages, state.abortController.signal);
       if (state.abortController.signal.aborted) throw makeChapterRemovedError();
       const plannedWithDims = plannedPages.map(p => ({
         ...p,

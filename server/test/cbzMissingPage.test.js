@@ -104,6 +104,48 @@ const cacheName = i => `${String(i + 1).padStart(4, '0')}.jpg`;
   await assert.rejects(cbzCache.getCbzPageFile(2, damaged, BAD));
   await assert.rejects(cbzCache.getCbzPageFile(2, damaged, PAGE_COUNT), /out of range/);
 
+  // ── The same in both modes, wherever the damage is ──
+  const wreck = (name, bad) => {
+    const file = makeCbz(name);
+    const data = fs.readFileSync(file);
+    let pos = -1;
+    for (let i = 0; i < PAGE_COUNT; i++) {
+      pos = data.indexOf(Buffer.from('PK\x03\x04', 'latin1'), pos + 1);
+      if (bad.includes(i)) data.writeUInt8(0xff, pos + 3); // keeps "PK\x03", so later headers are still found
+    }
+    fs.writeFileSync(file, data);
+    return file;
+  };
+  let chapterId = 10;
+  for (const mode of ['full', 'fast']) {
+    for (const bad of [[0], [BAD], [0, 1, 2, 3, 4, 5, 6, 7], [PAGE_COUNT - 1]]) {
+      const id = chapterId++;
+      const label = `${mode}, pages ${bad} damaged`;
+      const file = wreck(`${id}.cbz`, bad);
+      db.prepare("INSERT INTO chapters (id, manga_id, folder_name, path, type) VALUES (?, 1, ?, ?, 'cbz')").run(id, `${id}.cbz`, file);
+      const q = mode === 'fast' ? '?fast=1' : '';
+      for (const visit of ['first open', 'reopened']) {
+        const opened = await get(`/chapters/${id}/pages${q}`);
+        assert.strictEqual(opened.status, 200, `${label}, ${visit}: opens`);
+        const { data } = await opened.json();
+        assert.strictEqual(data.length, PAGE_COUNT, `${label}, ${visit}: every page listed`);
+        await Promise.all(data.map(async (p, i) => {
+          const r = await get(`/pages/${p.id}/image${q}`);
+          const body = Buffer.from(await r.arrayBuffer());
+          if (bad.includes(i)) assert.strictEqual(r.status, 404, `${label}, ${visit}: page ${i + 1} reported missing`);
+          else assert.ok(r.status === 200 && body.equals(images[i]), `${label}, ${visit}: page ${i + 1} (${r.status})`);
+        }));
+        await finish();
+      }
+    }
+    // Nothing readable at all is still an error.
+    const id = chapterId++;
+    const none = wreck(`${id}.cbz`, images.map((_, i) => i));
+    await assert.rejects(cbzCache.ensureChapterExtracted(id, none, { mode }), /No page could be extracted/);
+    await finish();
+    assert.ok(!fs.readdirSync(process.env.CBZ_CACHE_DIR).some(d => d.startsWith(`${id}_`)), 'nothing left behind');
+  }
+
   // ── Rows already shifted by the old behaviour are put right ──
   db.prepare('DELETE FROM pages WHERE chapter_id = 2').run();
   const ins = db.prepare('INSERT INTO pages (chapter_id, page_index, filename, path) VALUES (2, ?, ?, ?)');

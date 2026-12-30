@@ -516,9 +516,8 @@ function makeArchiveRemovedError() {
 }
 
 // A single page entry failed to extract (corrupt zip entry, read/write error).
-// Phase 2 does NOT retry the index — it's dropped from `remaining` — so we
-// record the failure on the state and reject both current and future waiters
-// with this code. The page-image route maps it to 404 so the client stops
+// The extraction does NOT retry it, so we record the failure on the state and
+// reject both current and future waiters with this code. The page-image route maps it to 404 so the client stops
 // retrying immediately instead of blocking the full PAGE_WAIT_TIMEOUT and then
 // 503-looping forever.
 function makePageExtractFailedError(cause) {
@@ -526,6 +525,49 @@ function makePageExtractFailedError(cause) {
   e.code = 'PAGE_EXTRACT_FAILED';
   if (cause) e.cause = cause;
   return e;
+}
+
+// Extract page `i` for an ongoing extraction and settle whoever waits for it.
+// Resolves with its size, or null if it failed: one bad page must not cost the
+// reader the rest of the chapter. The failure is recorded so that later waiters
+// reject at once instead of waiting out PAGE_WAIT_TIMEOUT; this extraction
+// won't try the page again, but a request after it finishes does (recoverPage).
+async function extractPage(state, zip, entry, i, cacheFilename) {
+  try {
+    const bytes = await extractOneEntry(zip, entry, state.chapterDir, cacheFilename);
+    notifyPageReady(state, cacheFilename);
+    return bytes;
+  } catch (e) {
+    if (isChapterRemovedError(e) || state.abortController.signal.aborted) throw e;
+    const failErr = makePageExtractFailedError(e);
+    state.failedPages.set(cacheFilename, failErr);
+    if (state.failedPages.size <= MAX_PAGE_FAILURE_LOGS) {
+      console.warn(
+        `[CBZ Cache] Page ${i + 1} ("${entry.fileName}") of ${state.label} failed to extract: ${e.message}`
+      );
+    }
+    const waiters = state.pageWaiters.get(cacheFilename) || [];
+    state.pageWaiters.delete(cacheFilename);
+    for (const w of waiters) {
+      try { w.reject(failErr); } catch {}
+    }
+    return null;
+  }
+}
+
+function logPageFailureTotal(state) {
+  if (state.failedPages.size <= MAX_PAGE_FAILURE_LOGS) return;
+  console.warn(
+    `[CBZ Cache] ${state.failedPages.size} of ${state.totalPages} pages of ${state.label} failed to extract`
+  );
+}
+
+// Not one page could be read (e.g. an encrypted archive): that's an error to
+// show, not a chapter of blank pages.
+function throwIfNothingExtracted(state) {
+  if (state.extracted.size > 0 || state.failedPages.size === 0) return;
+  const { cause } = state.failedPages.values().next().value;
+  throw new Error(`No page could be extracted: ${cause.message}`, { cause });
 }
 
 // ── Chapter state slot ────────────────────────────────────────────────────
@@ -857,7 +899,8 @@ async function runPhase2({ state, cbzPath, baseStat }) {
 
     const remaining = new Set();
     for (let i = 0; i < entries.length; i++) {
-      if (!state.extracted.has(plannedFilenames[i])) remaining.add(i);
+      const name = plannedFilenames[i];
+      if (!state.extracted.has(name) && !state.failedPages.has(name)) remaining.add(i);
     }
 
     // Track real decompressed bytes so the cache index converges to the true
@@ -906,36 +949,10 @@ async function runPhase2({ state, cbzPath, baseStat }) {
         continue;
       }
 
-      try {
-        bytesSoFar += await extractOneEntry(zip, entries[i], chapterDir, cacheFilename);
-      } catch (e) {
-        if (isChapterRemovedError(e) || signal.aborted) throw e;
-        // Single-page failure (corrupt entry / read-write error). Record it so
-        // any LATER waiter for this page rejects immediately (Phase 2 dropped
-        // the index from `remaining` and never retries it) instead of blocking
-        // the full PAGE_WAIT_TIMEOUT. Reject the current waiters too, then
-        // continue — one bad page must not poison the rest of the chapter.
-        const failErr = makePageExtractFailedError(e);
-        state.failedPages.set(cacheFilename, failErr);
-        if (state.failedPages.size <= MAX_PAGE_FAILURE_LOGS) {
-          console.warn(
-            `[CBZ Cache] Page ${i + 1} ("${entries[i].fileName}") of ${state.label} ` +
-            `failed to extract: ${e.message}`
-          );
-        }
-        const list = state.pageWaiters.get(cacheFilename);
-        if (list) {
-          state.pageWaiters.delete(cacheFilename);
-          for (const w of list) {
-            try { w.reject(failErr); } catch {}
-          }
-        }
-        sinceRestat++;
-        continue;
-      }
-
-      notifyPageReady(state, cacheFilename);
+      const bytes = await extractPage(state, zip, entries[i], i, cacheFilename);
       sinceRestat++;
+      if (bytes === null) continue;
+      bytesSoFar += bytes;
 
       // Fire the per-page extract hook. Fire-and-forget so a slow callback
       // (e.g. sharp.metadata() under load) never blocks Phase 2's forward
@@ -983,11 +1000,7 @@ async function runPhase2({ state, cbzPath, baseStat }) {
     }
     throw err;
   } finally {
-    if (state.failedPages.size > MAX_PAGE_FAILURE_LOGS) {
-      console.warn(
-        `[CBZ Cache] ${state.failedPages.size} of ${state.totalPages} pages of ${state.label} failed to extract`
-      );
-    }
+    logPageFailureTotal(state);
     try { if (zip) zip.close(); } catch {}
     releaseStateSlot(chapterDir, state);
     releasePhase2Slot(state);
@@ -1175,9 +1188,9 @@ async function runFullExtract({ chapterId, cbzPath, stat, dir }) {
 
       for (let i = 0; i < entries.length; i++) {
         if (state.abortController.signal.aborted) throw makeChapterRemovedError();
-        await extractOneEntry(zip, entries[i], dir, plannedPages[i].cacheFilename);
-        notifyPageReady(state, plannedPages[i].cacheFilename);
+        await extractPage(state, zip, entries[i], i, plannedPages[i].cacheFilename);
       }
+      throwIfNothingExtracted(state);
 
       const realSize = dirSizeSync(dir);
       await fsp.writeFile(
@@ -1201,6 +1214,7 @@ async function runFullExtract({ chapterId, cbzPath, stat, dir }) {
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
       throw err;
     } finally {
+      logPageFailureTotal(state);
       try { if (zip) zip.close(); } catch {}
       releaseStateSlot(dir, state);
     }
@@ -1261,10 +1275,15 @@ async function runFastExtract({ chapterId, cbzPath, stat, dir, resumePage, onPag
         }
       }
 
-      for (const i of Array.from(prefixSet).sort((a, b) => a - b)) {
+      // Should all of those fail, go on until a page works, so that a damaged
+      // start doesn't pass for an unreadable archive.
+      const prefix = Array.from(prefixSet).sort((a, b) => a - b);
+      const rest = entries.map((_, i) => i).filter(i => !prefixSet.has(i));
+      for (const i of [...prefix, ...rest]) {
+        if (!prefixSet.has(i) && state.extracted.size > 0) break;
         if (state.abortController.signal.aborted) throw makeChapterRemovedError();
-        await extractOneEntry(zip, entries[i], dir, plannedWithDims[i].cacheFilename);
-        notifyPageReady(state, plannedWithDims[i].cacheFilename);
+        const bytes = await extractPage(state, zip, entries[i], i, plannedWithDims[i].cacheFilename);
+        if (bytes === null) continue;
         // Per-page hook for prefix entries too — Phase 1's 256 KB header
         // sniff may have missed dims even on pages we extracted in full.
         // sharp.metadata() on the on-disk file is the reliable source.
@@ -1275,13 +1294,15 @@ async function runFastExtract({ chapterId, cbzPath, stat, dir, resumePage, onPag
         }
       }
 
+      throwIfNothingExtracted(state);
+
       // Close the Phase 1 zip handle now that the prefix is on disk; Phase 2
       // opens a fresh handle so we don't hold an FD across the slot wait.
       try { zip.close(); } catch {}
       zip = null;
 
       logger.debug(
-        `[CBZ Cache] Prepared ${state.label}: ${prefixSet.size} of ${entries.length} pages ` +
+        `[CBZ Cache] Prepared ${state.label}: ${state.extracted.size} of ${entries.length} pages ` +
         `extracted in ${Date.now() - startedAt} ms`
       );
       return { plannedPages: plannedWithDims };

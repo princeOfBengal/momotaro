@@ -508,6 +508,8 @@ function openStreamForEntry(cbzPath, entry) {
           cbzEntriesCache.delete(cbzPath);
           return reject(sErr);
         }
+        // Damaged data doesn't make yauzl release the file by itself.
+        stream.on('error', () => stream.destroy());
         resolve(stream);
       });
     });

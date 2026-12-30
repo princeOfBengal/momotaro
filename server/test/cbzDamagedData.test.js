@@ -29,10 +29,16 @@ fs.close = (fd, cb) => close(fd, (err) => { openFds.delete(fd); if (cb) cb(err);
 
 const AdmZip = require('adm-zip');
 const cbzCache = require('../src/scanner/cbzCache');
+const { openCbzEntryStream } = require('../src/scanner/chapterParser');
 
 const PAGE_COUNT = 10;
 const BAD = [1, 4, 8]; // page indexes: within fast mode's first pages, and after
 const cacheName = i => `${String(i + 1).padStart(4, '0')}.jpg`;
+
+async function assertClosed(label) {
+  for (let i = 0; i < 100 && openFds.size > 0; i++) await new Promise(r => setTimeout(r, 20));
+  assert.strictEqual(openFds.size, 0, `${label}: archive left open`);
+}
 
 (async () => {
   // Hex text compresses to about half, so the pages are really deflated.
@@ -59,9 +65,19 @@ const cacheName = i => `${String(i + 1).padStart(4, '0')}.jpg`;
       });
       await assert.rejects(cbzCache.getCbzPageFile(id, cbzPath, BAD[0]));
     }
-    for (let i = 0; i < 100 && openFds.size > 0; i++) await new Promise(r => setTimeout(r, 20));
-    assert.strictEqual(openFds.size, 0, `${mode}: archive left open`);
+    await assertClosed(mode);
   }
+
+  // Covers and gallery thumbnails read straight from the archive.
+  for (let round = 0; round < 10; round++) {
+    const stream = await openCbzEntryStream(cbzPath, `p${String(BAD[0] + 1).padStart(2, '0')}.jpg`);
+    await assert.rejects(new Promise((resolve, reject) => {
+      stream.on('data', () => {});
+      stream.on('end', resolve);
+      stream.on('error', reject);
+    }));
+  }
+  await assertClosed('thumbnails');
 
   fs.rmSync(tmpRoot, { recursive: true, force: true });
   console.log('cbzDamagedData.test.js: ALL PASSED');

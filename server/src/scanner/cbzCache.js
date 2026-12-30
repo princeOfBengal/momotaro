@@ -426,7 +426,7 @@ async function probeChapterDimensions(cbzPath, entries, plannedPages, signal) {
               res(Buffer.concat(chunks, read));
             }
           });
-          stream.on('error', (e) => { if (!resolved) { resolved = true; rej(e); } });
+          stream.on('error', (e) => { stream.destroy(); if (!resolved) { resolved = true; rej(e); } });
           stream.on('close', () => {
             // Some readable streams emit close without end after destroy().
             // Make sure we resolve so the probe doesn't hang.
@@ -486,7 +486,9 @@ function extractOneEntry(zip, entry, chapterDir, cacheFilename, tmpSuffix = '.tm
       const out = fs.createWriteStream(tmp);
       let written = 0;
       stream.on('data', (c) => { written += c.length; });
-      stream.on('error', (e) => { out.destroy(); fs.unlink(tmp, () => {}); reject(e); });
+      // Damaged data doesn't make yauzl release the file by itself: without
+      // the destroy, the archive would stay open for good.
+      stream.on('error', (e) => { stream.destroy(); out.destroy(); fs.unlink(tmp, () => {}); reject(e); });
       out.on('error', (e) => { stream.destroy(); fs.unlink(tmp, () => {}); reject(e); });
       out.on('finish', () => {
         fs.rename(tmp, target, (rnErr) => {

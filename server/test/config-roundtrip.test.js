@@ -120,12 +120,12 @@ async function main() {
   console.log('config-roundtrip.test.js: v1 backward-compat passed');
 
   // 4) Per-source ratings.
-  const RATING_COLS = ['anilist_score', 'mal_score', 'mangaupdates_score', 'local_score'];
+  const RATING_COLS = ['anilist_score', 'mal_score', 'mangaupdates_score', 'mangabaka_score', 'local_score'];
   const setRatings = (source, score, ratings) => db.prepare(`
     UPDATE manga SET metadata_source = ?, score = ?, ${RATING_COLS.map(c => `${c} = ?`).join(', ')} WHERE id = 10
   `).run(source, score, ...RATING_COLS.map(c => ratings[c] ?? null));
   const getRatings = () => db.prepare(`SELECT score, ${RATING_COLS.join(', ')} FROM manga WHERE id = 10`).get();
-  const none = { anilist_score: null, mal_score: null, mangaupdates_score: null, local_score: null };
+  const none = { anilist_score: null, mal_score: null, mangaupdates_score: null, mangabaka_score: null, local_score: null };
   const importManga = async (entry) => {
     const res = await fetch(`${base}/api/admin/import-config`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -135,7 +135,7 @@ async function main() {
     return getRatings();
   };
 
-  setRatings('anilist', 7.7, { anilist_score: 9, mal_score: 7, local_score: 7 });
+  setRatings('anilist', 7.8, { anilist_score: 9, mal_score: 7, mangabaka_score: 8, local_score: 7 });
   const rated = getRatings();
   const entry = (await (await fetch(`${base}/api/admin/export-config`)).json())
     .manga_metadata.find(m => m.path === MPATH);
@@ -158,7 +158,7 @@ async function main() {
   setRatings('anilist', 9, { anilist_score: 9 });
   assert.deepEqual(await importManga({ ...old, score: null }), { ...none, score: null }, 'unrated entry clears ratings');
   setRatings('none', null, {});
-  assert.deepEqual(await importManga({ ...entry, anilist_score: 'junk', mal_score: 99, local_score: 6 }),
+  assert.deepEqual(await importManga({ ...entry, anilist_score: 'junk', mal_score: 99, mangabaka_score: -1, local_score: 6 }),
     { ...none, score: 6, local_score: 6 }, 'invalid ratings ignored');
   console.log('config-roundtrip.test.js: per-source ratings passed');
 

@@ -77,7 +77,7 @@ export default function DatabaseSection() {
     runningLabel: 'Resetting',
     formatResult: r => r
       ? `Reset: ${r.changed_to_anilist} → AniList, ${r.changed_to_mal} → MAL, ` +
-        `${r.changed_to_mu} → MangaUpdates, ${r.changed_to_doujinshi} → Doujinshi, ` +
+        `${r.changed_to_mu} → MangaUpdates, ${r.changed_to_mangabaka} → MangaBaka, ${r.changed_to_doujinshi} → Doujinshi, ` +
         `${r.changed_to_original} → original` +
         (r.kept_no_source ? `; ${r.kept_no_source} had no source on disk` : '') +
         (r.errors ? `; ${r.errors} errors` : '') +
@@ -86,7 +86,7 @@ export default function DatabaseSection() {
     confirmMessage:
       'Reset all thumbnails to their priority-default cover?\n\n' +
       'This will overwrite every manually-picked cover and re-align all manga to:\n' +
-      'AniList → MyAnimeList → MangaUpdates → Doujinshi.info → original scan.\n\n' +
+      'AniList → MyAnimeList → MangaUpdates → MangaBaka → Doujinshi.info → original scan.\n\n' +
       'No upstream is contacted — only existing source-specific cover files are used.',
   });
 
@@ -470,7 +470,7 @@ export default function DatabaseSection() {
             <p className="db-op-title">Reset Thumbnails</p>
             <p className="db-op-desc">
               Re-aligns every manga's cover to the priority order
-              <strong> AniList → MyAnimeList → MangaUpdates → Doujinshi.info → original scan</strong>.
+              <strong> AniList → MyAnimeList → MangaUpdates → MangaBaka → Doujinshi.info → original scan</strong>.
               Manually-picked covers are <strong>overridden</strong>. No upstream is contacted —
               this only re-uses cover files already on disk from earlier metadata fetches.
               The same priority pass also runs automatically at the end of every library scan.
@@ -489,7 +489,7 @@ export default function DatabaseSection() {
             <p className="db-op-desc">
               Download a single JSON file containing your API keys, libraries, reading lists,
               reading progress and history, saved art gallery entries, applied manga metadata
-              (AniList / MAL / Doujinshi links), and cache settings. Import the file on a fresh
+              (AniList / MAL / MangaUpdates / MangaBaka / Doujinshi links), and cache settings. Import the file on a fresh
               install to restore your setup without needing to re-pull metadata or re-save
               progress. For a full restore, mount the same library folder paths before importing.
             </p>
@@ -556,7 +556,7 @@ export default function DatabaseSection() {
             <p className="db-op-desc">
               Download a CSV with one row per series, listing the title as known
               by each third-party source (AniList, MyAnimeList, MangaUpdates,
-              Doujinshi.info) alongside the folder path, chapter / volume
+              MangaBaka, Doujinshi.info) alongside the folder path, chapter / volume
               counts, and author. Useful for spot-checking that titles are
               matched to the right series at each source. Per-source titles are
               read from the on-disk metadata cache — if a source column is

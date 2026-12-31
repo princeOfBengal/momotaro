@@ -8,13 +8,13 @@ const CACHE_DIR = path.join(config.DATA_PATH, 'metadata-cache');
 // path encoding is just `${id}.json` either way — caller passes the slug
 // string and the resulting filename remains a valid filesystem name because
 // the slugs are URL-safe.
-const VALID_SOURCES = new Set(['anilist', 'myanimelist', 'mangaupdates', 'doujinshi']);
+const VALID_SOURCES = new Set(['anilist', 'myanimelist', 'mangaupdates', 'mangabaka', 'doujinshi']);
 
 function sourceDir(source) {
   return path.join(CACHE_DIR, source);
 }
 
-// Anilist / MAL / MangaUpdates IDs are integers — already filesystem-safe.
+// Anilist / MAL / MangaUpdates / MangaBaka IDs are integers — already filesystem-safe.
 // Doujinshi IDs are URL slugs which in practice are `[a-z0-9-]+`, but we
 // strip anything that could escape the cache directory (slashes, dots,
 // traversal sequences) to guarantee the filename stays inside `sourceDir`.

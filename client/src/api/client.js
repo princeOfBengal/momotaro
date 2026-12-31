@@ -662,6 +662,17 @@ const _rawApi = {
       body: JSON.stringify({ mangaupdates_id: mangaUpdatesId }),
     }),
 
+  // MangaBaka — public read endpoints, no auth needed.
+  refreshMangaBakaMetadata: (mangaId) =>
+    apiFetch(`/api/manga/${mangaId}/refresh-mangabaka-metadata`, { method: 'POST' }),
+  searchMangaBaka: (q, page = 1) =>
+    apiFetch(`/api/mangabaka/search?${new URLSearchParams({ q, page })}`),
+  applyMangaBakaMetadata: (mangaId, mangaBakaId) =>
+    apiFetch(`/api/manga/${mangaId}/apply-mangabaka-metadata`, {
+      method: 'POST',
+      body: JSON.stringify({ mangabaka_id: mangaBakaId }),
+    }),
+
   getAnilistStatus: (mangaId) => apiFetch(`/api/manga/${mangaId}/anilist-status`),
   updateAnilistProgress: (mangaId, body) =>
     apiFetch(`/api/manga/${mangaId}/anilist-progress`, { method: 'PATCH', body: JSON.stringify(body) }),
@@ -727,7 +738,7 @@ const _rawApi = {
   // native browser navigation (window.location.href) would 401.
   exportConfig: () => _adminDownload('/api/admin/export-config', 'momotaro-config.json'),
   // CSV download: one row per manga, columns: Library, Series Name
-  // (AniList/MAL/MangaUpdates/Doujinshi.info), Folder path, Number of
+  // (AniList/MAL/MangaUpdates/MangaBaka/Doujinshi.info), Folder path, Number of
   // chapters, Number of volumes, Author. Used for manually spot-checking
   // that third-party metadata matches are correct.
   exportSeriesList: () => _adminDownload('/api/admin/export-series-list', 'momotaro-series-list.csv'),

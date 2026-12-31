@@ -85,7 +85,7 @@ When metadata is applied, the cover image is downloaded and saved as:
 
 The file is resized to 300 × 430 WebP at 85 % quality (same as AniList covers). The `mal_cover` column in the `manga` table records the filename.
 
-The active `<mangaId>.webp` is **not** swapped here. Cover assignment is delegated to the priority resolver in [server/src/scanner/coverResolver.js](../server/src/scanner/coverResolver.js), which compares all five candidate slots — `anilist_cover > mal_cover > mangaupdates_cover > doujinshi_cover > original_cover` — and copies the highest-priority on-disk file into the active filename. So a fresh MAL apply on an AniList-covered manga downloads `<mangaId>_mal.webp` for the Thumbnail Picker but leaves the visible cover on AniList; if the AniList linkage is later broken, the next reinforcement pass drops to MAL automatically. See [scanner.md § Cover Priority](./scanner.md#cover-priority).
+The active `<mangaId>.webp` is **not** swapped here. Cover assignment is delegated to the priority resolver in [server/src/scanner/coverResolver.js](../server/src/scanner/coverResolver.js), which compares all six candidate slots — `anilist_cover > mal_cover > mangaupdates_cover > mangabaka_cover > doujinshi_cover > original_cover` — and copies the highest-priority on-disk file into the active filename. So a fresh MAL apply on an AniList-covered manga downloads `<mangaId>_mal.webp` for the Thumbnail Picker but leaves the visible cover on AniList; if the AniList linkage is later broken, the next reinforcement pass drops to MAL automatically. See [scanner.md § Cover Priority](./scanner.md#cover-priority).
 
 ## Rate Limiting & Bulk Throughput
 
@@ -129,15 +129,17 @@ Two independent priority orders apply.
 2. **AniList** (`metadata_source = 'anilist'`)
 3. **MyAnimeList** (`metadata_source = 'myanimelist'`)
 4. **MangaUpdates** (`metadata_source = 'mangaupdates'`)
-5. **Doujinshi.info** (`metadata_source = 'doujinshi'`)
+5. **MangaBaka** (`metadata_source = 'mangabaka'`)
+6. **Doujinshi.info** (`metadata_source = 'doujinshi'`)
 
 **Active cover** (independent — local doesn't enter):
 
 1. **AniList** (`anilist_cover`)
 2. **MyAnimeList** (`mal_cover`)
 3. **MangaUpdates** (`mangaupdates_cover`)
-4. **Doujinshi.info** (`doujinshi_cover`)
-5. **Original scan** (`original_cover`)
+4. **MangaBaka** (`mangabaka_cover`)
+5. **Doujinshi.info** (`doujinshi_cover`)
+6. **Original scan** (`original_cover`)
 
 Bulk metadata pulls apply newly found matches with priority-aware writes — text fields are overwritten only when the new source's priority is ≥ current. Links a manga already has only get their ratings updated. Per-manga apply endpoints never refuse, but follow the same priority rule.
 

@@ -208,6 +208,7 @@ function migrate(db) {
   addColumnIfMissing(db, 'manga',     'author',            'TEXT');
   addColumnIfMissing(db, 'manga',     'doujinshi_id',      'TEXT');
   addColumnIfMissing(db, 'manga',     'mangaupdates_id',   'INTEGER');
+  addColumnIfMissing(db, 'manga',     'mangabaka_id',      'INTEGER');
   addColumnIfMissing(db, 'manga',     'mangadex_id',       'TEXT');
   addColumnIfMissing(db, 'manga',     'comixto_id',        'TEXT');
   addColumnIfMissing(db, 'manga',     'mangakakalot_id',   'TEXT');
@@ -225,6 +226,7 @@ function migrate(db) {
   addColumnIfMissing(db, 'manga',     'original_cover',    'TEXT');
   addColumnIfMissing(db, 'manga',     'mal_cover',         'TEXT');
   addColumnIfMissing(db, 'manga',     'mangaupdates_cover','TEXT');
+  addColumnIfMissing(db, 'manga',     'mangabaka_cover',   'TEXT');
   addColumnIfMissing(db, 'manga',     'doujinshi_cover',   'TEXT');
   // Per-source ratings. The single `score` column now holds the *average* of
   // these (see computeAggregateScore + backfillPerSourceScores); each source
@@ -235,6 +237,7 @@ function migrate(db) {
   addColumnIfMissing(db, 'manga',     'anilist_score',      'REAL');
   addColumnIfMissing(db, 'manga',     'mal_score',          'REAL');
   addColumnIfMissing(db, 'manga',     'mangaupdates_score', 'REAL');
+  addColumnIfMissing(db, 'manga',     'mangabaka_score',    'REAL');
   addColumnIfMissing(db, 'manga',     'local_score',        'REAL');
   // 1 when the user manually picked a cover via the Thumbnail Picker; the
   // priority-driven Reset Thumbnails op leaves these manga alone unless the

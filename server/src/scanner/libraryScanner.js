@@ -309,7 +309,7 @@ async function scanLibrary(library, { force = false, _fromFullScan = false } = {
     // Enforce metadata priority across the library *before* cover
     // reinforcement. For each manga whose displayed source isn't the
     // highest-priority remaining linkage (local > anilist > mal >
-    // mangaupdates > doujinshi), re-apply from the on-disk per-source
+    // mangaupdates > mangabaka > doujinshi), re-apply from the on-disk per-source
     // cache. Cache hits avoid an upstream ping; if the cache is missing for
     // the chosen source, applyFallbackMetadata falls through to a network
     // fetch as a last resort. The cover reinforce pass below then sees the
@@ -328,7 +328,7 @@ async function scanLibrary(library, { force = false, _fromFullScan = false } = {
     }
 
     // Reinforce cover priority across the library. Re-aligns the visible
-    // cover to the priority order (anilist > mal > mu > doujinshi >
+    // cover to the priority order (anilist > mal > mu > mangabaka > doujinshi >
     // original) for any manga whose `cover_user_set` flag is 0. Manga the
     // user has manually picked a cover for are skipped entirely — their
     // pick is sticky across scans, regardless of which third-party covers
@@ -344,6 +344,7 @@ async function scanLibrary(library, { force = false, _fromFullScan = false } = {
         `${coverCounters.changed_to_anilist} → AniList, ` +
         `${coverCounters.changed_to_mal} → MAL, ` +
         `${coverCounters.changed_to_mu} → MangaUpdates, ` +
+        `${coverCounters.changed_to_mangabaka} → MangaBaka, ` +
         `${coverCounters.changed_to_doujinshi} → Doujinshi, ` +
         `${coverCounters.changed_to_original} → original, ` +
         `${coverCounters.kept_user} kept user pick, ` +
@@ -468,13 +469,14 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
     // is preserved), then recompute the average `score` from the merge so
     // local metadata and provider linkages coexist on the same row.
     const cur = db.prepare(
-      'SELECT anilist_score, mal_score, mangaupdates_score, local_score FROM manga WHERE id = ?'
+      'SELECT anilist_score, mal_score, mangaupdates_score, mangabaka_score, local_score FROM manga WHERE id = ?'
     ).get(mangaId) || {};
     const s = localMeta.scores || {};
     const merged = {
       anilist_score:      s.anilist      ?? cur.anilist_score      ?? null,
       mal_score:          s.myanimelist  ?? cur.mal_score          ?? null,
       mangaupdates_score: s.mangaupdates ?? cur.mangaupdates_score ?? null,
+      mangabaka_score:    s.mangabaka    ?? cur.mangabaka_score    ?? null,
       local_score:        s.local        ?? cur.local_score        ?? null,
     };
 
@@ -487,6 +489,7 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
         anilist_score      = ?,
         mal_score          = ?,
         mangaupdates_score = ?,
+        mangabaka_score    = ?,
         local_score        = ?,
         score              = ?,
         author             = COALESCE(?, author),
@@ -501,6 +504,7 @@ async function scanMangaDirectory(mangaPath, folderName, libraryId = null, { ski
       merged.anilist_score,
       merged.mal_score,
       merged.mangaupdates_score,
+      merged.mangabaka_score,
       merged.local_score,
       computeAggregateScore(merged),
       localMeta.author,

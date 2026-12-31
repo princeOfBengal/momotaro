@@ -95,13 +95,14 @@ The trade-off: at N manga with C chapters each, the per-manga path issues N stat
 
 ## Cover Priority
 
-Every manga row stores up to five candidate cover filenames — one per third-party source plus the scanner-generated original — and a single active filename pointer:
+Every manga row stores up to six candidate cover filenames — one per third-party source plus the scanner-generated original — and a single active filename pointer:
 
 | Column | Source | Filename pattern |
 |---|---|---|
 | `anilist_cover` | AniList | `<mangaId>_anilist.webp` |
 | `mal_cover` | MyAnimeList | `<mangaId>_mal.webp` |
 | `mangaupdates_cover` | MangaUpdates | `<mangaId>_mu.webp` |
+| `mangabaka_cover` | MangaBaka | `<mangaId>_mb.webp` |
 | `doujinshi_cover` | Doujinshi.info | `<mangaId>_dj.webp` (legacy `<mangaId>_cover.webp` is backfilled — see [database.md](./database.md#migrations)) |
 | `original_cover` | Scanner | `<mangaId>_original.webp` (set on first scan; re-persisted only by the library-wide Reset Metadata action when it regenerates a cover from the first page) |
 | `cover_image` | — | Always `<mangaId>.webp`, the active file content for serving |
@@ -111,7 +112,7 @@ Because `<mangaId>.webp` is a stable filename whose **content** changes, the man
 Each `*_cover` column points at an archive of that source's image under a **stable filename whose bytes are refreshed** whenever that source's metadata is re-fetched (`fetchAndStoreCover` overwrites the file in place). Client surfaces that render these archives directly (the thumbnail-picker previews) must cache-bust accordingly — the immutable `/thumbnails` cache headers are keyed to the *active* cover's `?v=` version only. The visible `<mangaId>.webp` is a copy of one of those archives, chosen by the priority resolver in [server/src/scanner/coverResolver.js](../server/src/scanner/coverResolver.js):
 
 ```text
-anilist_cover > mal_cover > mangaupdates_cover > doujinshi_cover > original_cover
+anilist_cover > mal_cover > mangaupdates_cover > mangabaka_cover > doujinshi_cover > original_cover
 ```
 
 Local JSON sidecars (`metadata_source = 'local'`) **don't enter the cover priority** — they only swap text fields. A local-displayed manga that was previously linked to AniList still shows the AniList cover by default.
@@ -132,7 +133,7 @@ The active cover is re-aligned to the priority order by `reinforceAllCovers` in 
 
    ```text
    [Scanner] Cover priority reinforced for "library name": 301 → AniList,
-       52 → MAL, 8 → MangaUpdates, 4 → Doujinshi, 18 → original,
+       52 → MAL, 8 → MangaUpdates, 0 → MangaBaka, 4 → Doujinshi, 18 → original,
        7 kept user pick, 49 no source on disk, 0 errors (432 total).
    ```
 
@@ -145,7 +146,7 @@ The active cover is re-aligned to the priority order by `reinforceAllCovers` in 
 Right before the cover-reinforcement pass, `scanLibrary` calls `enforceMetadataPriorityForLibrary(db, libraryId)` (exported from [server/src/routes/metadata.js](../server/src/routes/metadata.js)). This pass realigns the **displayed metadata source** of every manga in the library to the highest-priority linkage that still exists, in the order:
 
 ```text
-local > anilist > myanimelist > mangaupdates > doujinshi
+local > anilist > myanimelist > mangaupdates > mangabaka > doujinshi
 ```
 
 **Why this exists.** Linkage IDs and `metadata_source` can drift apart over time: a manga that displayed AniList might have its AniList linkage broken via Reset Metadata, leaving `mal_id` populated but the row still flagged something else. The enforcement pass guarantees that the on-disk state and the displayed text fields agree with the priority rule on every full scan, without needing the user to click anything.

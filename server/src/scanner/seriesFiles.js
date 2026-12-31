@@ -16,6 +16,7 @@ const METADATA_ID_COLUMNS = {
   anilist:      'anilist_id',
   myanimelist:  'mal_id',
   mangaupdates: 'mangaupdates_id',
+  mangabaka:    'mangabaka_id',
   doujinshi:    'doujinshi_id',
 };
 

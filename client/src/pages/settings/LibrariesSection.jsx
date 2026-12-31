@@ -390,6 +390,12 @@ export default function LibrariesSection() {
                           </button>
                           <button
                             className="lp-bulk-meta-option"
+                            onClick={() => handleBulkMetadata(lib, 'mangabaka')}
+                          >
+                            MangaBaka
+                          </button>
+                          <button
+                            className="lp-bulk-meta-option"
                             onClick={() => handleBulkMetadata(lib, 'doujinshi')}
                           >
                             Doujinshi.info
@@ -458,7 +464,7 @@ export default function LibrariesSection() {
             <h2 className="lp-modal-title">Reset metadata for "{resetConfirm.name}"?</h2>
             <p className="lp-modal-body">
               This will permanently remove <strong>all third-party metadata</strong>
-              {' '}(AniList, MyAnimeList, MangaUpdates, Doujinshi.info) for every
+              {' '}(AniList, MyAnimeList, MangaUpdates, MangaBaka, Doujinshi.info) for every
               series in this library, and delete any local metadata
               <code className="lp-modal-code">.json</code> sidecar files
               (<code className="lp-modal-code">metadata.json</code>,{' '}

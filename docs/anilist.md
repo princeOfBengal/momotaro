@@ -98,10 +98,10 @@ Triggered manually by the user — either the "Refresh Metadata" button on a man
 
 The server searches AniList by the manga's folder name / title, picks the best match, and stores:
 
-- `anilist_id` — recorded on the manga row. Existing `mal_id` / `mangaupdates_id` / `doujinshi_id` linkages are preserved via `COALESCE` and never overwritten by an AniList apply.
+- `anilist_id` — recorded on the manga row. Existing `mal_id` / `mangaupdates_id` / `mangabaka_id` / `doujinshi_id` linkages are preserved via `COALESCE` and never overwritten by an AniList apply.
 - `title`, `description`, `status`, `year`, `genres`, `score` — written only when the incoming source's display priority ≥ the manga's current `metadata_source` (see [api.md § Linkage and display priority](./api.md#linkage-and-display-priority)).
 - `author` — extracted from the AniList `staff` edges (see below). Subject to the same display-priority guard.
-- `anilist_cover` — downloaded to `<mangaId>_anilist.webp`. The active `<mangaId>.webp` is then re-resolved by the cover-priority resolver, which respects `cover_user_set` and falls through `anilist > mal > mangaupdates > doujinshi > original`.
+- `anilist_cover` — downloaded to `<mangaId>_anilist.webp`. The active `<mangaId>.webp` is then re-resolved by the cover-priority resolver, which respects `cover_user_set` and falls through `anilist > mal > mangaupdates > mangabaka > doujinshi > original`.
 
 Every successful by-ID or search response is also written to a per-source JSON cache file at `data/metadata-cache/anilist/<id>.json`. The Export Metadata flow reads these cache files instead of re-pinging AniList.
 

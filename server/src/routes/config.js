@@ -24,6 +24,7 @@ function importedRatings(m, current) {
     anilist_score:      valid(m.anilist_score),
     mal_score:          valid(m.mal_score),
     mangaupdates_score: valid(m.mangaupdates_score),
+    mangabaka_score:    valid(m.mangabaka_score),
     local_score:        valid(m.local_score),
   };
   const score = valid(m.score);
@@ -33,6 +34,7 @@ function importedRatings(m, current) {
     } else {
       const col = {
         anilist: 'anilist_score', myanimelist: 'mal_score', mangaupdates: 'mangaupdates_score',
+        mangabaka: 'mangabaka_score',
       }[m.metadata_source] || 'local_score';
       ratings[col] = score;
     }
@@ -110,11 +112,12 @@ router.get('/admin/export-config', asyncWrapper(async (req, res) => {
 
   const mangaRows = db.prepare(`
     SELECT id, path, title, description, status, year, genres,
-           anilist_id, mal_id, mangaupdates_id, doujinshi_id, score, author,
-           anilist_score, mal_score, mangaupdates_score, local_score,
+           anilist_id, mal_id, mangaupdates_id, mangabaka_id, doujinshi_id, score, author,
+           anilist_score, mal_score, mangaupdates_score, mangabaka_score, local_score,
            metadata_source,
            cover_image, cover_user_set,
-           anilist_cover, original_cover, mal_cover, mangaupdates_cover, doujinshi_cover
+           anilist_cover, original_cover, mal_cover, mangaupdates_cover, mangabaka_cover,
+           doujinshi_cover
     FROM manga
   `).all();
 
@@ -131,11 +134,13 @@ router.get('/admin/export-config', asyncWrapper(async (req, res) => {
     anilist_id:         m.anilist_id,
     mal_id:             m.mal_id,
     mangaupdates_id:    m.mangaupdates_id,
+    mangabaka_id:       m.mangabaka_id,
     doujinshi_id:       m.doujinshi_id,
     score:              m.score,
     anilist_score:      m.anilist_score,
     mal_score:          m.mal_score,
     mangaupdates_score: m.mangaupdates_score,
+    mangabaka_score:    m.mangabaka_score,
     local_score:        m.local_score,
     author:             m.author,
     metadata_source:    m.metadata_source,
@@ -145,6 +150,7 @@ router.get('/admin/export-config', asyncWrapper(async (req, res) => {
     original_cover:     m.original_cover,
     mal_cover:          m.mal_cover,
     mangaupdates_cover: m.mangaupdates_cover,
+    mangabaka_cover:    m.mangabaka_cover,
     doujinshi_cover:    m.doujinshi_cover,
   }));
 
@@ -432,11 +438,13 @@ router.post('/admin/import-config', asyncWrapper(async (req, res) => {
           anilist_id         = ?,
           mal_id             = ?,
           mangaupdates_id    = ?,
+          mangabaka_id       = ?,
           doujinshi_id       = ?,
           score              = ?,
           anilist_score      = ?,
           mal_score          = ?,
           mangaupdates_score = ?,
+          mangabaka_score    = ?,
           local_score        = ?,
           author             = ?,
           metadata_source    = COALESCE(?, metadata_source),
@@ -446,12 +454,13 @@ router.post('/admin/import-config', asyncWrapper(async (req, res) => {
           original_cover     = ?,
           mal_cover          = ?,
           mangaupdates_cover = ?,
+          mangabaka_cover    = ?,
           doujinshi_cover    = ?,
           updated_at         = unixepoch()
         WHERE id = ?
       `);
       const currentRatings = db.prepare(
-        'SELECT anilist_score, mal_score, mangaupdates_score, local_score FROM manga WHERE id = ?'
+        'SELECT anilist_score, mal_score, mangaupdates_score, mangabaka_score, local_score FROM manga WHERE id = ?'
       );
       for (const m of payload.manga_metadata) {
         const id = mangaIdByPath.get(m?.path);
@@ -469,11 +478,13 @@ router.post('/admin/import-config', asyncWrapper(async (req, res) => {
           Number.isFinite(m.anilist_id)      ? m.anilist_id      : null,
           Number.isFinite(m.mal_id)          ? m.mal_id          : null,
           Number.isFinite(m.mangaupdates_id) ? m.mangaupdates_id : null,
+          Number.isFinite(m.mangabaka_id)    ? m.mangabaka_id    : null,
           m.doujinshi_id ?? null,
           ratings.score,
           ratings.anilist_score,
           ratings.mal_score,
           ratings.mangaupdates_score,
+          ratings.mangabaka_score,
           ratings.local_score,
           m.author ?? null,
           m.metadata_source ?? null,
@@ -483,6 +494,7 @@ router.post('/admin/import-config', asyncWrapper(async (req, res) => {
           m.original_cover ?? null,
           m.mal_cover ?? null,
           m.mangaupdates_cover ?? null,
+          m.mangabaka_cover ?? null,
           m.doujinshi_cover ?? null,
           id,
         );

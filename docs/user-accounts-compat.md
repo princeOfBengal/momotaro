@@ -53,7 +53,7 @@ the audit is complete.
 | **Connection Log / CSV export** | Same events + columns, plus new login events | Additive `username` column + new event types; existing rows/queries unchanged (§3.8) | Existing event timeline + CSV unchanged; login events appear additionally |
 | **Library / search / genres / art gallery / scanner** | Identical | Catalogue features read no per-user state (§3.8) | Listing, FTS search, genre browse, gallery, scan all match snapshot |
 | **Third-Party Sourcing / downloads / schedules** | Identical | Device/server-level features, no per-user state (§3.8) | Download queue + schedules behave as before |
-| **Doujinshi.info / MAL / MangaUpdates** | Identical | Server-wide creds, unchanged (§3.8) | Search/apply unchanged |
+| **Doujinshi.info / MAL / MangaUpdates / MangaBaka** | Identical | Server-wide creds, unchanged (§3.8) | Search/apply unchanged |
 
 ---
 
@@ -147,7 +147,7 @@ audit is exhaustive:
 - **Library listing / FTS search / genres / art gallery** ([library.js](../server/src/routes/library.js)) — catalogue reads.
 - **Scanner, watcher, CBZ cache, thumbnails** — filesystem/catalogue, no reading state.
 - **Third-Party Sourcing, download queue, schedules** — server/device-level.
-- **MAL / MangaUpdates / Doujinshi.info** — server-wide credentials, unchanged.
+- **MAL / MangaUpdates / MangaBaka / Doujinshi.info** — server-wide credentials, unchanged.
 
 ---
 

@@ -75,6 +75,7 @@ function mangaRowToApiShape(row) {
     mal_id:           row.mal_id         ?? null,
     myanimelist_id:   row.myanimelist_id ?? null,
     mangaupdates_id:  row.mangaupdates_id ?? null,
+    mangabaka_id:     row.mangabaka_id   ?? null,
     doujinshi_id:     row.doujinshi_id   ?? null,
     score:            row.score          ?? null,
     // The cover thumbnail is stored locally; the UI uses this verbatim in
@@ -935,6 +936,7 @@ export const offlineApi = {
   searchMal:              unsupported('searchMal'),
   searchDoujinshi:        unsupported('searchDoujinshi'),
   searchMangaUpdates:     unsupported('searchMangaUpdates'),
+  searchMangaBaka:        unsupported('searchMangaBaka'),
   listSources:            unsupported('listSources'),
   searchSource:           unsupported('searchSource'),
   getSourceSeries:        unsupported('getSourceSeries'),

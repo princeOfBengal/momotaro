@@ -114,7 +114,8 @@ When a manga is linked to multiple sources, Momotaro displays whichever has the 
 2. **AniList** (`metadata_source = 'anilist'`)
 3. **MyAnimeList** (`metadata_source = 'myanimelist'`)
 4. **MangaUpdates** (`metadata_source = 'mangaupdates'`)
-5. **Doujinshi.info** (`metadata_source = 'doujinshi'`)
+5. **MangaBaka** (`metadata_source = 'mangabaka'`)
+6. **Doujinshi.info** (`metadata_source = 'doujinshi'`)
 
 Establishing a MangaUpdates linkage on a manga that's already AniList-displayed records the new `mangaupdates_id` and downloads the MU cover into `mangaupdates_cover` — but the visible title/description/cover stay on AniList. The Thumbnail Picker can still offer the MU cover, and the Metadata modal's MangaUpdates tab can still export MU JSON or break the linkage independently.
 
@@ -132,7 +133,7 @@ Establishing a MangaUpdates linkage on a manga that's already AniList-displayed 
 ## Relevant Files
 
 - [server/src/metadata/mangaupdates.js](../server/src/metadata/mangaupdates.js) — All MangaUpdates fetch / search / normalize logic
-- [server/src/metadata/cache.js](../server/src/metadata/cache.js) — Shared write-through JSON cache (`anilist`, `myanimelist`, `mangaupdates`, `doujinshi`)
+- [server/src/metadata/cache.js](../server/src/metadata/cache.js) — Shared write-through JSON cache (`anilist`, `myanimelist`, `mangaupdates`, `mangabaka`, `doujinshi`)
 - [server/src/routes/metadata.js](../server/src/routes/metadata.js) — API endpoints (search / refresh / apply / bulk / reset / export)
 - [client/src/pages/MangaDetail.jsx](../client/src/pages/MangaDetail.jsx) — `MangaUpdatesSearchModal` component and Metadata modal integration
 - [client/src/api/client.js](../client/src/api/client.js) — `searchMangaUpdates`, `applyMangaUpdatesMetadata`, `refreshMangaUpdatesMetadata`

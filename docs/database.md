@@ -50,6 +50,7 @@ One row per manga folder.
 | `anilist_id` | INTEGER | AniList media ID |
 | `mal_id` | INTEGER | MyAnimeList ID |
 | `mangaupdates_id` | INTEGER | MangaUpdates `series_id` (the modern long-form ID) |
+| `mangabaka_id` | INTEGER | MangaBaka series ID |
 | `doujinshi_id` | TEXT | Doujinshi.info book slug, e.g. `glasses-in-summer-life` |
 | `mangadex_id` | TEXT | MangaDex series UUID — denormalized "active" pointer kept in sync with `manga_source_urls` by `syncDenormalizedLinkage`. See [sources.md § Source linkage](./sources.md#source-linkage). |
 | `comixto_id` | TEXT | Comix series hid |
@@ -65,11 +66,13 @@ One row per manga folder.
 | `dynasty_id` | TEXT | Dynasty Reader series permalink |
 | `atsumaru_id` | TEXT | Atsumaru series id |
 | `score` | REAL | Average score from metadata source (0–10 scale) |
-| `metadata_source` | TEXT | `none`, `anilist`, `myanimelist`, `mangaupdates`, `doujinshi`, `local` — controls which source's text fields the UI displays |
+| `metadata_source` | TEXT | `none`, `anilist`, `myanimelist`, `mangaupdates`, `mangabaka`, `doujinshi`, `local` — controls which source's text fields the UI displays |
 | `track_volumes` | INTEGER | **Deprecated, unused.** Volumes are detected per file — see [scanner.md § Volume or chapter](./scanner.md#volume-or-chapter) |
 | `anilist_cover` | TEXT | Filename of the AniList-sourced thumbnail, e.g. `5_anilist.webp` |
 | `mal_cover` | TEXT | Filename of the MyAnimeList-sourced thumbnail, e.g. `5_mal.webp` |
 | `mangaupdates_cover` | TEXT | Filename of the MangaUpdates-sourced thumbnail, e.g. `5_mu.webp` |
+| `mangabaka_cover` | TEXT | Filename of the MangaBaka-sourced thumbnail, e.g. `5_mb.webp` |
+| `mangabaka_score` | REAL | MangaBaka rating (0–10), one of the per-source ratings averaged into `score` |
 | `doujinshi_cover` | TEXT | Filename of the Doujinshi.info-sourced thumbnail, e.g. `5_dj.webp` (legacy installs see `5_cover.webp`, backfilled by `backfillDoujinshiCover`) |
 | `original_cover` | TEXT | Filename of the scan-generated thumbnail, e.g. `5_original.webp` — set on first scan and re-persisted only by the library-wide Reset Metadata action; final fallback in the cover priority |
 | `cover_user_set` | INTEGER | 1 when the user manually picked the active cover via `POST /api/manga/:id/set-thumbnail`. **Sticky across library scans** — the post-scan reinforcement pass (`reinforceAllCovers(force=false)`) skips manga with this flag set. Only the explicit Reset Thumbnails admin action (`POST /api/admin/reset-thumbnails`, `force=true`) clears it. Default 0. |
@@ -528,6 +531,7 @@ Columns added via `addColumnIfMissing` (safe to run on every startup):
 | `manga` | `author` | AniList staff extraction |
 | `manga` | `doujinshi_id` | Doujinshi.info integration |
 | `manga` | `mangaupdates_id` | MangaUpdates integration |
+| `manga` | `mangabaka_id`, `mangabaka_cover`, `mangabaka_score` | MangaBaka integration |
 | `manga` | `mangadex_id` | Third Party Sourcing — MangaDex linkage |
 | `manga` | `comixto_id` | Third Party Sourcing — Comix linkage |
 | `manga` | `mangakakalot_id` | Third Party Sourcing — MangaKakalot linkage |

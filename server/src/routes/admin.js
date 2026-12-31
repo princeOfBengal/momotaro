@@ -292,14 +292,15 @@ router.get('/admin/regenerate-thumbnails/status', asyncWrapper(async (req, res) 
 // Override every manga's active cover with the highest-priority cover already
 // on disk for that manga, in the order:
 //
-//   AniList > MyAnimeList > MangaUpdates > Doujinshi.info > original scan cover
+//   AniList > MyAnimeList > MangaUpdates > MangaBaka > Doujinshi.info >
+//   original scan cover
 //
 // **Forces** even manga whose cover was manually picked back onto the priority
 // rule — the per-manga `cover_user_set` flag is cleared. Manga with no source-
 // specific cover at all are left as-is (the scan-generated original is the
 // final fallback inside the priority list, so they get that automatically).
 //
-// Crucially, this never pings AniList / MAL / MangaUpdates / Doujinshi.info —
+// Crucially, this never pings AniList / MAL / MangaUpdates / MangaBaka / Doujinshi.info —
 // it copies whichever source-specific files are already on disk from previous
 // metadata fetches.
 router.post('/admin/reset-thumbnails', asyncWrapper(async (req, res) => {
@@ -312,6 +313,7 @@ router.post('/admin/reset-thumbnails', asyncWrapper(async (req, res) => {
       `${counters.changed_to_anilist} → AniList, ` +
       `${counters.changed_to_mal} → MAL, ` +
       `${counters.changed_to_mu} → MangaUpdates, ` +
+      `${counters.changed_to_mangabaka} → MangaBaka, ` +
       `${counters.changed_to_doujinshi} → Doujinshi, ` +
       `${counters.changed_to_original} → original, ` +
       `${counters.kept_no_source} no source on disk, ` +
@@ -421,7 +423,8 @@ router.get('/admin/cleanup-data/status', asyncWrapper(async (req, res) => {
 // and the following columns:
 //
 //   Library, Series Name (AniList), Series Name (MAL),
-//   Series Name (MangaUpdates), Series Name (Doujinshi.info),
+//   Series Name (MangaUpdates), Series Name (MangaBaka),
+//   Series Name (Doujinshi.info),
 //   Folder path, Number of chapters, Number of volumes, Author
 //
 // The two counts are chapter files and volume files (see isVolumeSql).
@@ -433,7 +436,7 @@ router.get('/admin/cleanup-data/status', asyncWrapper(async (req, res) => {
 // can refresh the linkage from MangaDetail to repopulate.
 //
 // Designed as a spot-check tool: the user opens the CSV, sorts by
-// library, eyeballs the four source columns side by side, and catches
+// library, eyeballs the source columns side by side, and catches
 // titles that have drifted from the canonical (e.g. the AniList match
 // pointing at the wrong series).
 
@@ -443,7 +446,7 @@ router.get('/admin/export-series-list', asyncWrapper(async (req, res) => {
   const db = getDb();
   const rows = db.prepare(`
     SELECT m.id, m.title, m.author, m.path, m.folder_name,
-           m.anilist_id, m.mal_id, m.mangaupdates_id, m.doujinshi_id,
+           m.anilist_id, m.mal_id, m.mangaupdates_id, m.mangabaka_id, m.doujinshi_id,
            l.name AS library_name,
            (
              SELECT COUNT(*) FROM chapters c
@@ -468,6 +471,7 @@ router.get('/admin/export-series-list', asyncWrapper(async (req, res) => {
     'Series Name (AniList)',
     'Series Name (MAL)',
     'Series Name (MangaUpdates)',
+    'Series Name (MangaBaka)',
     'Series Name (Doujinshi.info)',
     'Folder path',
     'Number of chapters',
@@ -481,6 +485,7 @@ router.get('/admin/export-series-list', asyncWrapper(async (req, res) => {
     const anilistTitle      = r.anilist_id      ? (getCachedMetadata('anilist',      r.anilist_id)?.title      || '') : '';
     const malTitle          = r.mal_id          ? (getCachedMetadata('myanimelist',  r.mal_id)?.title          || '') : '';
     const mangaupdatesTitle = r.mangaupdates_id ? (getCachedMetadata('mangaupdates', r.mangaupdates_id)?.title || '') : '';
+    const mangabakaTitle    = r.mangabaka_id    ? (getCachedMetadata('mangabaka',    r.mangabaka_id)?.title    || '') : '';
     const doujinshiTitle    = r.doujinshi_id    ? (getCachedMetadata('doujinshi',    r.doujinshi_id)?.title    || '') : '';
 
     lines.push([
@@ -488,6 +493,7 @@ router.get('/admin/export-series-list', asyncWrapper(async (req, res) => {
       anilistTitle,
       malTitle,
       mangaupdatesTitle,
+      mangabakaTitle,
       doujinshiTitle,
       r.path || '',
       r.chapter_count ?? 0,

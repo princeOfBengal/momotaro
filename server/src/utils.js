@@ -178,17 +178,17 @@ function computeMissingSequence(values, from = 1) {
  * every non-null per-source rating, rounded to one decimal (matching the
  * `.toFixed(1)` display everywhere). Returns `null` when no source has a rating.
  *
- * Sources: AniList / MAL / MangaUpdates community ratings (the chips on the
+ * Sources: AniList / MAL / MangaUpdates / MangaBaka community ratings (the chips on the
  * detail page) plus `local_score` — a generic hand-authored / ComicInfo score
  * that feeds the average but is never shown as its own chip. Doujinshi has no
  * rating, so it has no column here.
  *
- * Accepts the manga row directly; only the four `*_score` keys are read, so the
+ * Accepts the manga row directly; only the `*_score` keys are read, so the
  * full `SELECT *` row can be passed without picking fields first.
  */
 function computeAggregateScore(row) {
   if (!row) return null;
-  const parts = [row.anilist_score, row.mal_score, row.mangaupdates_score, row.local_score]
+  const parts = [row.anilist_score, row.mal_score, row.mangaupdates_score, row.mangabaka_score, row.local_score]
     .map(v => (v == null ? null : Number(v)))
     .filter(v => v != null && Number.isFinite(v));
   if (parts.length === 0) return null;

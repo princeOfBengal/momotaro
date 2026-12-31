@@ -166,7 +166,7 @@ function normalizeComicInfo(tags) {
 
   // CommunityRating is 0–5 in the ComicInfo spec; scale to our 0–10. It's a
   // generic hand-authored rating with no provider attribution → `local`.
-  const scores = { anilist: null, myanimelist: null, mangaupdates: null, local: null };
+  const scores = { anilist: null, myanimelist: null, mangaupdates: null, mangabaka: null, local: null };
   const cr = parseFloat(tags.CommunityRating);
   if (!isNaN(cr) && cr > 0) scores.local = Math.min(10, cr * 2);
 
@@ -229,15 +229,16 @@ function normalizeLocalMeta(raw) {
   }
 
   // Ratings. A `ratings` object is what Momotaro's own export writes
-  // (`{ anilist, myanimelist, mangaupdates }`), so re-importing an exported
+  // (`{ anilist, myanimelist, mangaupdates, mangabaka }`), so re-importing an exported
   // sidecar round-trips every provider rating into its column. When present we
   // ignore the top-level `score` (it's our exported average — re-deriving it
   // from the object avoids double-counting it as a generic local rating).
-  const scores = { anilist: null, myanimelist: null, mangaupdates: null, local: null };
+  const scores = { anilist: null, myanimelist: null, mangaupdates: null, mangabaka: null, local: null };
   if (raw.ratings && typeof raw.ratings === 'object') {
     scores.anilist      = score10(raw.ratings.anilist);
     scores.myanimelist  = score10(raw.ratings.myanimelist ?? raw.ratings.mal);
     scores.mangaupdates = score10(raw.ratings.mangaupdates);
+    scores.mangabaka    = score10(raw.ratings.mangabaka);
   } else {
     // Generic single score/rating (0–10 or 0–100) → treated as a `local`
     // rating: it feeds the average but is never shown as a provider chip.
@@ -292,7 +293,7 @@ function normalizeScraperMeta(raw) {
   // like 0–10. Each maps to its own column so the detail page can show them
   // side by side. AnimePlanet has no column of its own, so a lone AnimePlanet
   // rating folds into `local` (feeds the average, no chip).
-  const scores = { anilist: null, myanimelist: null, mangaupdates: null, local: null };
+  const scores = { anilist: null, myanimelist: null, mangaupdates: null, mangabaka: null, local: null };
   scores.anilist     = score10(raw.anilist_score, { assume100: true });
   scores.myanimelist = score10(raw.mal_score ?? raw.myanimelist_score);
   scores.mangaupdates =

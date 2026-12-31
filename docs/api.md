@@ -335,7 +335,7 @@ The Library page's A–Z quick-jump rail anchors the keyset-paginated browse gri
 
 ### Listing row shape
 
-`GET /api/library` and `GET /api/reading-lists/:id/manga` return a **slim** row containing only the columns the grid renders. Heavier metadata fields (`description`, `genres`, `author`, `anilist_id`, `mal_id`, `mangaupdates_id`, `doujinshi_id`, all `*_cover` source columns, `metadata_source`, `bytes_on_disk`, `file_count`, etc.) are intentionally omitted. Fetch the full row via `GET /api/manga/:id` when needed.
+`GET /api/library` and `GET /api/reading-lists/:id/manga` return a **slim** row containing only the columns the grid renders. Heavier metadata fields (`description`, `genres`, `author`, `anilist_id`, `mal_id`, `mangaupdates_id`, `mangabaka_id`, `doujinshi_id`, all `*_cover` source columns, `metadata_source`, `bytes_on_disk`, `file_count`, etc.) are intentionally omitted. Fetch the full row via `GET /api/manga/:id` when needed.
 
 ```json
 {
@@ -394,6 +394,7 @@ This endpoint is computed **on demand** (not from the cached scan-time columns) 
     "anilist_cover":       "5_anilist.webp",
     "mal_cover":           "5_mal.webp",
     "mangaupdates_cover":  "5_mu.webp",
+    "mangabaka_cover":     "5_mb.webp",
     "doujinshi_cover":     null,
     "original_cover":      "5_original.webp",
     "cover_user_set":      false,
@@ -408,7 +409,7 @@ This endpoint is computed **on demand** (not from the cached scan-time columns) 
 }
 ```
 
-- `anilist_cover` / `mal_cover` / `mangaupdates_cover` / `doujinshi_cover` / `original_cover` — `null` if not yet generated for that source. The Thumbnail Picker only renders a tile for sources whose column is non-null.
+- `anilist_cover` / `mal_cover` / `mangaupdates_cover` / `mangabaka_cover` / `doujinshi_cover` / `original_cover` — `null` if not yet generated for that source. The Thumbnail Picker only renders a tile for sources whose column is non-null.
 - `cover_user_set` — `true` when the user has manually picked the active cover via this endpoint (`POST /api/manga/:id/set-thumbnail`). **Sticky across library scans** — subsequent metadata-apply paths and the post-scan reinforcement pass leave the active cover alone while this is `true`. Only `POST /api/admin/reset-thumbnails` clears the flag and re-aligns to the priority order. See [scanner.md § Cover priority](./scanner.md#cover-priority).
 - `history` — up to 20 entries, most recent first. Populated by `POST /api/manga/:id/set-thumbnail` with `{ page_id }`. Excludes generated chapter covers — those are folded into `chapter_first_pages` below.
 - `chapter_first_pages` — one entry per chapter (the page at `page_index = 0`), ordered by chapter number. `generated_filename` is the deterministic `<mangaId>_ch<chapterId>.webp` produced by `POST /api/manga/:id/generate-chapter-covers` when present, or `null` when that chapter hasn't been generated yet. The Choose Thumbnail modal renders the pre-sized thumbnail when `generated_filename` is set (applied via `set-thumbnail` `{ saved_filename }`) and falls back to streaming the raw page image otherwise (applied via `set-thumbnail` `{ page_id }`).
@@ -652,16 +653,17 @@ Used by the chapter-level *Mark as Read* / *Mark as Unread* toggle on MangaDetai
 
 ### Linkage and display priority
 
-A manga can be linked to **AniList, MyAnimeList, MangaUpdates, and Doujinshi.info simultaneously**. Establishing a new linkage never breaks an existing one — the only way to remove a linkage is the explicit Break Linkage action (`POST /api/manga/:id/reset-metadata`). Adding a `metadata.json` to a manga's folder doesn't break linkages either; it just changes which fields are displayed.
+A manga can be linked to **AniList, MyAnimeList, MangaUpdates, MangaBaka, and Doujinshi.info simultaneously**. Establishing a new linkage never breaks an existing one — the only way to remove a linkage is the explicit Break Linkage action (`POST /api/manga/:id/reset-metadata`). Adding a `metadata.json` to a manga's folder doesn't break linkages either; it just changes which fields are displayed.
 
 **Display priority** (text fields only) decides which source's data populates `manga.title`, `manga.description`, `manga.status`, `manga.year`, `manga.genres`, `manga.score`, and `manga.author`:
 
 | Priority | Source | Identified by |
 | --- | --- | --- |
-| 4 (highest) | local | `metadata_source = 'local'` (set by the scanner when `metadata.json` is present in the manga folder) |
-| 3 | AniList | `metadata_source = 'anilist'` |
-| 2 | MyAnimeList | `metadata_source = 'myanimelist'` |
-| 1 | MangaUpdates | `metadata_source = 'mangaupdates'` |
+| 5 (highest) | local | `metadata_source = 'local'` (set by the scanner when `metadata.json` is present in the manga folder) |
+| 4 | AniList | `metadata_source = 'anilist'` |
+| 3 | MyAnimeList | `metadata_source = 'myanimelist'` |
+| 2 | MangaUpdates | `metadata_source = 'mangaupdates'` |
+| 1 | MangaBaka | `metadata_source = 'mangabaka'` |
 | 0 | Doujinshi.info | `metadata_source = 'doujinshi'` |
 | -1 | none | `metadata_source = 'none'` |
 
@@ -670,12 +672,12 @@ When a metadata fetch result is applied to a row, the server compares the incomi
 - **incoming ≥ current** — the displayed fields are rewritten with the new source's data and `metadata_source` is updated to the new source.
 - **incoming < current** — only the linkage ID is written. Displayed fields stay where they are. The other source's data is still recorded so the user can see it from the Thumbnail Picker / Metadata modal.
 
-In every case, **all four linkage IDs are written through `COALESCE`**. A NULL incoming value never overwrites an existing ID — that's the central invariant. Concretely:
+In every case, **all the linkage IDs are written through `COALESCE`**. A NULL incoming value never overwrites an existing ID — that's the central invariant. Concretely:
 
 - Apply MAL to an empty manga → `metadata_source = 'myanimelist'`, `mal_id` set.
-- Apply AniList to a MAL-displayed manga → `metadata_source = 'anilist'` (3 > 2), `anilist_id` set, **`mal_id` preserved**.
-- Apply MAL to an AniList-displayed manga → `metadata_source` stays `'anilist'` (2 < 3), `mal_id` set, AniList text fields untouched.
-- Drop a `metadata.json` on a manga linked to AniList and MAL → scanner switches `metadata_source` to `'local'`; `anilist_id` and `mal_id` are untouched. Apply AniList again afterwards → display stays local (4 > 3), AniList linkage refreshed.
+- Apply AniList to a MAL-displayed manga → `metadata_source = 'anilist'` (4 > 3), `anilist_id` set, **`mal_id` preserved**.
+- Apply MAL to an AniList-displayed manga → `metadata_source` stays `'anilist'` (3 < 4), `mal_id` set, AniList text fields untouched.
+- Drop a `metadata.json` on a manga linked to AniList and MAL → scanner switches `metadata_source` to `'local'`; `anilist_id` and `mal_id` are untouched. Apply AniList again afterwards → display stays local (5 > 4), AniList linkage refreshed.
 - Break only AniList → `anilist_id` cleared, `mal_id` and local fields preserved.
 
 This priority drives both the bulk pull and every single-manga refresh / apply route.
@@ -685,10 +687,10 @@ This priority drives both the bulk pull and every single-manga refresh / apply r
 The active cover (`<mangaId>.webp`) is chosen by a **separate** priority order and **does not include local** — local JSON sidecars only swap text fields:
 
 ```text
-anilist_cover > mal_cover > mangaupdates_cover > doujinshi_cover > original_cover
+anilist_cover > mal_cover > mangaupdates_cover > mangabaka_cover > doujinshi_cover > original_cover
 ```
 
-Every metadata-apply path stores the fetched cover into its source-specific column (`anilist_cover` / `mal_cover` / `mangaupdates_cover` / `doujinshi_cover`) and then calls `reinforceActiveCover` from [server/src/scanner/coverResolver.js](../server/src/scanner/coverResolver.js), which copies the highest-priority on-disk file into `<mangaId>.webp`.
+Every metadata-apply path stores the fetched cover into its source-specific column (`anilist_cover` / `mal_cover` / `mangaupdates_cover` / `mangabaka_cover` / `doujinshi_cover`) and then calls `reinforceActiveCover` from [server/src/scanner/coverResolver.js](../server/src/scanner/coverResolver.js), which copies the highest-priority on-disk file into `<mangaId>.webp`.
 
 A manual user pick via `POST /api/manga/:id/set-thumbnail` sets `manga.cover_user_set = 1`. From that point on, subsequent metadata fetches only refresh the source-specific column — they never touch the active cover. The pick is **sticky across library scans**: the post-scan reinforcement pass calls `reinforceAllCovers(force = false)` and skips manga with this flag set.
 
@@ -746,6 +748,16 @@ No auth required — Momotaro only calls the public read endpoints (`POST /v1/se
 
 MangaUpdates does not publish a rate limit. The acceptable use policy asks for "reasonable spacing between requests so as not to overwhelm the MangaUpdates servers, and employ caching mechanisms when accessing data." Momotaro paces ~1 req/sec sequential and ~3 req/sec via the bulk concurrency pool, with a shared 429/503 cooldown that pauses every concurrent worker on push-back. See [mangaupdates.md § Rate Limiting & Bulk Throughput](./mangaupdates.md#rate-limiting--bulk-throughput).
 
+### MangaBaka
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/api/manga/:id/refresh-mangabaka-metadata` | Auto-fetch from MangaBaka by title |
+| POST | `/api/manga/:id/apply-mangabaka-metadata` | Apply a specific result `{ mangabaka_id }` |
+| GET | `/api/mangabaka/search?q=&page=` | Search MangaBaka by title (manual search) |
+
+No auth required. Requests are spaced to fit MangaBaka's published limits: 30 searches and 180 other requests a minute. See [mangabaka.md](./mangabaka.md).
+
 ### Export Metadata (per-manga)
 
 | Method | Path                             | Description                                          |
@@ -754,12 +766,12 @@ MangaUpdates does not publish a rate limit. The acceptable use policy asks for "
 
 Writes a `metadata.json` sidecar file to `{manga.path}/metadata.json`. The **on-disk file is always overwritten** when this endpoint succeeds — `fs.writeFileSync` is unconditional, so calling export with the file already present replaces it with the freshly-built payload.
 
-**Export never pings AniList, MAL, MangaUpdates, or Doujinshi.info.** It serialises whichever record was previously cached during a prior fetch — either from the on-disk JSON cache (`data/metadata-cache/<source>/<id>.json`) or the manga row itself. If a per-source export is requested for a source that has never been fetched, the endpoint returns `409` with a hint to refresh that source first.
+**Export never pings AniList, MAL, MangaUpdates, MangaBaka, or Doujinshi.info.** It serialises whichever record was previously cached during a prior fetch — either from the on-disk JSON cache (`data/metadata-cache/<source>/<id>.json`) or the manga row itself. If a per-source export is requested for a source that has never been fetched, the endpoint returns `409` with a hint to refresh that source first.
 
 **Request body** (optional):
 
 ```json
-{ "source": "anilist" | "myanimelist" | "mangaupdates" | "doujinshi" }
+{ "source": "anilist" | "myanimelist" | "mangaupdates" | "mangabaka" | "doujinshi" }
 ```
 
 Two modes:
@@ -770,7 +782,7 @@ Two modes:
 
   If neither is available the response is `409` with the message *"No previously-pulled `<source>` metadata found for this manga. Refresh the `<source>` linkage first; export will not re-ping `<source>`."* The exported `metadata_source` field reflects the source the export was issued for, not the manga's row-level `metadata_source`. Returns 400 if `<source>_id` is null on the manga.
 
-- **Auto / priority-ordered** (no `source`) — emit whichever upstream record is in the cache, in priority order **AniList → MyAnimeList → MangaUpdates**. Falls through to the DB row if no cache entry exists for any linkage. Returns 400 if the manga has no third-party linkage at all.
+- **Auto / priority-ordered** (no `source`) — emit whichever upstream record is in the cache, in priority order **AniList → MyAnimeList → MangaUpdates → MangaBaka**. Falls through to the DB row if no cache entry exists for any linkage. Returns 400 if the manga has no third-party linkage at all.
 
 The DB row is never modified by export. Includes all non-null metadata fields plus `metadata_source` and `exported_at`. See the [library-level Export Metadata](#export-metadata) section for the full file format.
 
@@ -791,15 +803,15 @@ The `source` field is only present in the per-source mode response.
 **Request body** (optional):
 
 ```json
-{ "source": "anilist" | "myanimelist" | "mangaupdates" | "doujinshi" }
+{ "source": "anilist" | "myanimelist" | "mangaupdates" | "mangabaka" | "doujinshi" }
 ```
 
 **The Break Linkage button is the only way a linkage is ever cleared** — applying metadata, importing config, dropping a `metadata.json`, or running bulk pulls all preserve linkages. See [Linkage and display priority](#linkage-and-display-priority) for the full apply-side guarantee.
 
 Behavior depends on whether `source` is supplied:
 
-- **`source` omitted** — full reset. Clears `anilist_id`, `mal_id`, `mangaupdates_id`, `doujinshi_id`, all sourced metadata fields (`description`, `status`, `year`, `genres`, `score`, `author`), sets `metadata_source = 'none'`, and clears `last_metadata_fetch_attempt_at`. No fallback fetch — every linkage is gone.
-- **`source` supplied, matches `metadata_source`** — the broken source's ID (`anilist_id` / `mal_id` / `mangaupdates_id` / `doujinshi_id`) and cover column (`anilist_cover` / `mal_cover` / `mangaupdates_cover` / `doujinshi_cover`) are nulled, the row is committed at `metadata_source = 'none'`, **and then a priority-ordered fallback fetch runs** (see [Fallback after Break Linkage](#fallback-after-break-linkage) below). If a remaining linkage produces a usable record, the displayed fields are repopulated from that source and `metadata_source` is updated accordingly. If none does, the row stays at `'none'` with cleared fields.
+- **`source` omitted** — full reset. Clears `anilist_id`, `mal_id`, `mangaupdates_id`, `mangabaka_id`, `doujinshi_id`, all sourced metadata fields (`description`, `status`, `year`, `genres`, `score`, `author`), sets `metadata_source = 'none'`, and clears `last_metadata_fetch_attempt_at`. No fallback fetch — every linkage is gone.
+- **`source` supplied, matches `metadata_source`** — the broken source's ID (`anilist_id` / `mal_id` / `mangaupdates_id` / `mangabaka_id` / `doujinshi_id`) and cover column (`anilist_cover` / `mal_cover` / `mangaupdates_cover` / `mangabaka_cover` / `doujinshi_cover`) are nulled, the row is committed at `metadata_source = 'none'`, **and then a priority-ordered fallback fetch runs** (see [Fallback after Break Linkage](#fallback-after-break-linkage) below). If a remaining linkage produces a usable record, the displayed fields are repopulated from that source and `metadata_source` is updated accordingly. If none does, the row stays at `'none'` with cleared fields.
 - **`source` supplied, does *not* match `metadata_source`** (e.g. source is `'anilist'` but the manga displays `'local'` or `'myanimelist'`) — **link-only break**. Only the specified source's `*_id` and `*_cover` are nulled. All metadata fields, `metadata_source`, and any other linkage IDs are preserved. No fallback fetch is needed because the displayed source wasn't the one being broken. This is the common case now that linkages persist independently of the display source.
 
 Per-field summary:
@@ -818,10 +830,10 @@ Returns the updated manga row reflecting the post-fallback state. Use the full-r
 
 #### Fallback after Break Linkage
 
-When the broken source matches `metadata_source` and another linked source still exists, `applyFallbackMetadata` (in [server/src/routes/metadata.js](../server/src/routes/metadata.js)) runs the priority order — `anilist > myanimelist > mangaupdates > doujinshi`, skipping the source being broken — and stops at the first remaining linkage that produces a normalized record:
+When the broken source matches `metadata_source` and another linked source still exists, `applyFallbackMetadata` (in [server/src/routes/metadata.js](../server/src/routes/metadata.js)) runs the priority order — `anilist > myanimelist > mangaupdates > mangabaka > doujinshi`, skipping the source being broken — and stops at the first remaining linkage that produces a normalized record:
 
 1. **Cache hit** — reads the previously-saved record from `data/metadata-cache/<source>/<id>.json` and re-applies it without any network call. Every successful prior fetch (refresh, apply, bulk, single-source pull) writes its normalized result here, so the common case is cache-hit and the break completes synchronously with no upstream ping.
-2. **Network fallback** — if the cache has no record for the chosen source, the helper makes one live request to that source (AniList by ID, MAL by ID with the configured Client ID, MangaUpdates by ID, Doujinshi by slug). Failures fall through to the next candidate.
+2. **Network fallback** — if the cache has no record for the chosen source, the helper makes one live request to that source (AniList by ID, MAL by ID with the configured Client ID, MangaUpdates by ID, MangaBaka by ID, Doujinshi by slug). Failures fall through to the next candidate.
 3. **No fallback possible** — if every remaining candidate is empty or fails, the row stays at `metadata_source = 'none'` with cleared fields. The original break is *not* rolled back; the linkage really is gone.
 
 Local metadata is intentionally not handled by the fallback path. At apply time `local` outranks every third-party source, so the only way for the displayed source to be a third party is for `metadata.json` not to exist; there's nothing to read at reset time. If a user later drops a `metadata.json`, the next scan picks it up.
@@ -836,18 +848,18 @@ The same `applyFallbackMetadata` helper drives the [end-of-scan metadata-priorit
 { "source": "anilist" }
 ```
 
-`source` can be `"anilist"` (default), `"myanimelist"`, `"mangaupdates"`, or `"doujinshi"`. The endpoint responds immediately; the pull runs as a background task (`bulk-metadata`, visible in `GET /api/admin/tasks/list` with progress and final counters). Only one pull runs per library at a time.
+`source` can be `"anilist"` (default), `"myanimelist"`, `"mangaupdates"`, `"mangabaka"`, or `"doujinshi"`. The endpoint responds immediately; the pull runs as a background task (`bulk-metadata`, visible in `GET /api/admin/tasks/list` with progress and final counters). Only one pull runs per library at a time.
 
 Each pull does two things. A manga linked elsewhere but not to `source` goes through both.
 
 | Step | Applies to | What happens |
 | --- | --- | --- |
-| **Refresh ratings** | Manga linked to *any* provider (`anilist_id` / `mal_id` / `mangaupdates_id` / `doujinshi_id`) | The current rating is fetched by ID from **every** rated provider the manga is linked to, whichever `source` was chosen, and the average `score` is recomputed. Nothing else changes. A provider that has no rating (including MangaUpdates' `0` for "no votes") clears its column and is left out of the average. MyAnimeList ratings are skipped when no Client ID is configured; Doujinshi.info has no ratings. |
+| **Refresh ratings** | Manga linked to *any* provider (`anilist_id` / `mal_id` / `mangaupdates_id` / `mangabaka_id` / `doujinshi_id`) | The current rating is fetched by ID from **every** rated provider the manga is linked to, whichever `source` was chosen, and the average `score` is recomputed. Nothing else changes. A provider that has no rating (including MangaUpdates' `0` for "no votes") clears its column and is left out of the average. MyAnimeList ratings are skipped when no Client ID is configured; Doujinshi.info has no ratings. |
 | **Search and link** | Manga with no link to `source` | Searched on `source` by **folder name** (not the editable title). A match is linked **alongside** any existing links, and its rating joins the average. Metadata and cover follow the priority-aware writer described under [Linkage and display priority](#linkage-and-display-priority): they are displayed only when `source` ranks at or above the current display source. |
 
 Manga that `source` has no match for are searched again on the next pull.
 
-**Folder name → search** lives in [server/src/metadata/titleMatch.js](../server/src/metadata/titleMatch.js) and is shared by all four providers and by the single-manga `refresh-metadata` family.
+**Folder name → search** lives in [server/src/metadata/titleMatch.js](../server/src/metadata/titleMatch.js) and is shared by all the providers and by the single-manga `refresh-metadata` family.
 
 1. *Clean* (`cleanSearchTitle`): drops bracketed groups, volume / chapter markers, year ranges, and release tags such as `Digital`, `Complete` or `Deluxe Edition` at the **end** of the name (so `Raw Hero` survives). A fully bracketed title such as `[Oshi no Ko] v01` uses the first bracket group.
 2. *Shorten* (`buildSearchQueries`): the full name is tried first, then its first 8 and first 4 words, stopping at the first match. MyAnimeList queries are also capped at 64 characters, cut on a word boundary.
@@ -887,7 +899,7 @@ This adaptive pacing also drives the per-manga `POST /api/libraries/:id/export-m
 
 Errors: `400` when `source` is `myanimelist` and no Client ID is configured; `409` when a pull is already running for the library. `POST /api/libraries/:id/reset-metadata` also answers `409` while one is running.
 
-**Rate limiting** — AniList request spacing is **adaptive** (see *Adaptive AniList pacing* above). MyAnimeList and MangaUpdates run at ~3 req/sec. Doujinshi.info pauses 500 ms between titles.
+**Rate limiting** — AniList request spacing is **adaptive** (see *Adaptive AniList pacing* above). MyAnimeList and MangaUpdates run at ~3 req/sec. MangaBaka allows 30 searches a minute, so matching a library there takes at least 2.1 seconds per title. Doujinshi.info pauses 500 ms between titles.
 
 **Server logs** — each match, miss and error is logged per title, with a final summary line reporting each counter. A failed request is counted as an error, not as "no match".
 
@@ -1390,7 +1402,7 @@ across restarts.
 | POST | `/api/admin/cleanup-data` | **Async** — returns `202`. Deletes files in the data folder that the database no longer uses and fixes broken links in the database. `409` during a library scan. See [Data Folder Cleanup](#data-folder-cleanup). |
 | GET | `/api/admin/cleanup-data/status` | Status companion for the cleanup-data runner |
 | GET | `/api/admin/tasks/list` | Snapshot of every long-running admin task currently in the in-process registry (vacuum, cache wipe, reset thumbnails, regenerate, per-manga / per-library optimize). Powers the [`AdminTaskBanner`](../client/src/components/AdminTaskBanner.jsx). |
-| GET | `/api/admin/export-series-list` | Download a CSV listing every manga (`Library, Series Name (AniList/MAL/MangaUpdates/Doujinshi), Folder path, # chapters, # volumes, Author`). The two counts are chapter files and volume files. Per-source title cells are read from the on-disk per-source metadata cache — never re-pings any upstream. `Content-Disposition: attachment; filename="momotaro-series-list-<date>.csv"`. Fetched via `_adminDownload` for the same reason as `/admin/export-config`. |
+| GET | `/api/admin/export-series-list` | Download a CSV listing every manga (`Library, Series Name (AniList/MAL/MangaUpdates/MangaBaka/Doujinshi), Folder path, # chapters, # volumes, Author`). The two counts are chapter files and volume files. Per-source title cells are read from the on-disk per-source metadata cache — never re-pings any upstream. `Content-Disposition: attachment; filename="momotaro-series-list-<date>.csv"`. Fetched via `_adminDownload` for the same reason as `/admin/export-config`. |
 | GET | `/api/admin/logs` | Return the in-memory system log buffer as JSON |
 | GET | `/api/admin/logs/export` | Download the log buffer as a plain-text `.txt` file. Fetched via `_adminDownload` for the same reason as `/admin/export-config`. |
 
@@ -1584,6 +1596,7 @@ Regeneration logic per manga:
   "changed_to_anilist":    301,
   "changed_to_mal":         52,
   "changed_to_mu":           8,
+  "changed_to_mangabaka":    0,
   "changed_to_doujinshi":    4,
   "changed_to_original":    18,
   "kept_user":               0,
@@ -1592,7 +1605,7 @@ Regeneration logic per manga:
 }
 ```
 
-Synchronous endpoint — the response is returned after the full pass completes. For each manga the resolver in [server/src/scanner/coverResolver.js](../server/src/scanner/coverResolver.js) walks the priority list **AniList → MyAnimeList → MangaUpdates → Doujinshi.info → original scan**, copies the first source-specific file that exists on disk into `{id}.webp`, and clears `cover_user_set` to 0.
+Synchronous endpoint — the response is returned after the full pass completes. For each manga the resolver in [server/src/scanner/coverResolver.js](../server/src/scanner/coverResolver.js) walks the priority list **AniList → MyAnimeList → MangaUpdates → MangaBaka → Doujinshi.info → original scan**, copies the first source-specific file that exists on disk into `{id}.webp`, and clears `cover_user_set` to 0.
 
 Crucially this never pings any upstream — it only re-uses cover files already on disk from previous metadata fetches. Manga with no source-specific cover at all (and no original) end up in `kept_no_source`. The same pass runs automatically at the end of every `scanLibrary` and `runFullScan` call (see [scanner.md § Cover priority](./scanner.md#cover-priority)) — the standalone admin endpoint exists so the operator can rebuild the alignment on demand from Settings → Database.
 

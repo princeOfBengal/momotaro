@@ -50,12 +50,12 @@ const coversLeft = id => covers(id).filter(n => fs.existsSync(thumbnailPath(n)))
   const lib1 = addLibrary(1);
   const lib2 = addLibrary(2);
   // 257 shares shard 01 with 1, and its id starts with neither "1_" nor "1.".
-  const dir1 = addSeries(1, lib1, { anilist_id: 100, mal_id: 11, doujinshi_id: 'a.slug' });
+  const dir1 = addSeries(1, lib1, { anilist_id: 100, mal_id: 11, mangabaka_id: 9, doujinshi_id: 'a.slug' });
   addSeries(257, lib1, { anilist_id: 100, mangaupdates_id: 7 });
   const dir3 = addSeries(3, lib1, { mal_id: 33 });
   addSeries(4, lib2, { anilist_id: 400 });
   addSeries(5, lib2, { mangaupdates_id: 7 });
-  for (const [s, id] of [['anilist', 100], ['anilist', 400], ['myanimelist', 11], ['myanimelist', 33], ['mangaupdates', 7], ['doujinshi', 'a.slug']]) {
+  for (const [s, id] of [['anilist', 100], ['anilist', 400], ['myanimelist', 11], ['myanimelist', 33], ['mangaupdates', 7], ['mangabaka', 9], ['doujinshi', 'a.slug']]) {
     setCached(s, id, { title: 't' });
   }
 
@@ -75,6 +75,7 @@ const coversLeft = id => covers(id).filter(n => fs.existsSync(thumbnailPath(n)))
   assert.deepStrictEqual(coversLeft(1), []);
   assert.ok(!fs.existsSync(dir1));
   assert.strictEqual(getCached('myanimelist', 11), null);
+  assert.strictEqual(getCached('mangabaka', 9), null);
   assert.strictEqual(getCached('doujinshi', 'a.slug'), null);
   assert.ok(getCached('anilist', 100), 'series 257 is still linked to this record');
   assert.strictEqual(coversLeft(257).length, SUFFIXES.length);

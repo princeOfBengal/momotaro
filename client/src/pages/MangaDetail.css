@@ -1135,6 +1135,15 @@
   text-decoration: none;
 }
 .meta-status-badge.meta-status-mal a:hover { text-decoration: underline; }
+.meta-status-badge.meta-status-mangabaka {
+  background: rgba(236, 72, 153, 0.15);
+  color: #ec4899;
+}
+.meta-status-badge.meta-status-mangabaka a {
+  color: inherit;
+  text-decoration: none;
+}
+.meta-status-badge.meta-status-mangabaka a:hover { text-decoration: underline; }
 .meta-status-badge.meta-status-doujinshi {
   background: rgba(255, 152, 0, 0.15);
   color: #ff9800;

@@ -51,7 +51,7 @@ files. Chapter naming understands `Chapter 001`, `Ch. 12.5`, `Vol.01 Ch.001`,
 ## Core Features
 
 - **Automatic metadata** — titles, descriptions, genres, scores fetched from
-  AniList (with MyAnimeList and MangaUpdates fallbacks)
+  AniList (with MyAnimeList, MangaUpdates and MangaBaka fallbacks)
 - **Two reading modes** — paged (RTL/LTR) and continuous scroll
 - **Progress tracking** — remembers where you left off in every series
 - **File watching** — drop new chapters in; they appear automatically
@@ -285,6 +285,8 @@ npm run dev   # starts on :5173, proxies API to :3000
   nat-upnp-2
 - **Frontend**: React 18, Vite, React Router
 - **Metadata**: AniList GraphQL API, Jikan (MyAnimeList), MangaUpdates,
+  [MangaBaka](https://mangabaka.org) (data licensed
+  [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)),
   Doujinshi.info
 - **Android shell**: Capacitor 8 over the same React build (Gradle 9.4 / AGP 9.2)
 - **Docker**: nginx + Node Alpine

@@ -1,6 +1,6 @@
 # Doujinshi.info Integration
 
-Momotaro integrates with [Doujinshi.info](https://doujinshi.info) for metadata enrichment of doujinshi titles. It's the lowest-priority third-party source — the order is AniList > MyAnimeList > MangaUpdates > Doujinshi.info — but it owns titles the other three don't index.
+Momotaro integrates with [Doujinshi.info](https://doujinshi.info) for metadata enrichment of doujinshi titles. It's the lowest-priority third-party source — the order is AniList > MyAnimeList > MangaUpdates > MangaBaka > Doujinshi.info — but it owns titles the others don't index.
 
 ## Authentication
 
@@ -62,7 +62,7 @@ Every successful slug fetch (`fetchByDoujinshiSlug`) writes the normalized recor
 {DATA_PATH}/metadata-cache/doujinshi/{slug}.json
 ```
 
-via the same cache module the other three sources use ([server/src/metadata/cache.js](../server/src/metadata/cache.js)). Slug values are sanitized (`[^a-zA-Z0-9_-]` is replaced with `_`) before being used as a filename so a malformed slug can never escape the cache directory; in practice the upstream slugs are already URL-safe so the sanitization is a no-op.
+via the same cache module the other sources use ([server/src/metadata/cache.js](../server/src/metadata/cache.js)). Slug values are sanitized (`[^a-zA-Z0-9_-]` is replaced with `_`) before being used as a filename so a malformed slug can never escape the cache directory; in practice the upstream slugs are already URL-safe so the sanitization is a no-op.
 
 Two consumers read this cache:
 
@@ -91,14 +91,15 @@ Metadata fields and covers follow two **separate** priority systems — see [sca
 2. **AniList** (`metadata_source = 'anilist'`)
 3. **MyAnimeList** (`metadata_source = 'myanimelist'`)
 4. **MangaUpdates** (`metadata_source = 'mangaupdates'`)
-5. **Doujinshi.info** (`metadata_source = 'doujinshi'`)
+5. **MangaBaka** (`metadata_source = 'mangabaka'`)
+6. **Doujinshi.info** (`metadata_source = 'doujinshi'`)
 
 Applying a higher-priority source on top of a lower-priority displayed manga rewrites text fields and updates `metadata_source`. Applying a lower-priority source records the linkage but leaves text fields alone.
 
 **Cover priority** — local JSON does **not** enter; the active `<mangaId>.webp` is chosen by:
 
 ```text
-anilist_cover > mal_cover > mangaupdates_cover > doujinshi_cover > original_cover
+anilist_cover > mal_cover > mangaupdates_cover > mangabaka_cover > doujinshi_cover > original_cover
 ```
 
 So a Doujinshi.info-only manga ends up with the doujinshi cover as active, and adding any higher-priority linkage automatically promotes that source's cover on the next reinforcement pass (which runs after every library scan, or on demand via `POST /api/admin/reset-thumbnails`). Manual user picks via `set-thumbnail` are sticky against fetches but cleared by Reset Thumbnails.
@@ -111,4 +112,4 @@ The bulk metadata pull endpoint (`POST /api/libraries/:id/bulk-metadata`) accept
 { "source": "doujinshi" }
 ```
 
-Defaults to `"anilist"` if omitted. Valid values: `"anilist"`, `"myanimelist"`, `"mangaupdates"`, `"doujinshi"`. The frontend (Settings → Library Management) shows a dropdown when the **Bulk Metadata Pull** button is clicked, letting the user choose between all four sources.
+Defaults to `"anilist"` if omitted. Valid values: `"anilist"`, `"myanimelist"`, `"mangaupdates"`, `"mangabaka"`, `"doujinshi"`. The frontend (Settings → Library Management) shows a dropdown when the **Bulk Metadata Pull** button is clicked, letting the user choose between all the sources.

@@ -650,6 +650,20 @@ function ThumbnailPickerModal({ mangaId, onApplied, onClose }) {
                 </div>
               )}
 
+              {options.mangabaka_cover && (
+                <div className="thumb-picker-section">
+                  <h3 className="thumb-picker-section-title">MangaBaka</h3>
+                  <div className="thumb-picker-grid">
+                    <ThumbOption
+                      src={thumbSrc(options.mangabaka_cover)}
+                      label="MangaBaka Cover"
+                      applying={applying === options.mangabaka_cover}
+                      onUse={() => applyFile(options.mangabaka_cover)}
+                    />
+                  </div>
+                </div>
+              )}
+
               {options.doujinshi_cover && (
                 <div className="thumb-picker-section">
                   <h3 className="thumb-picker-section-title">Doujinshi.info</h3>
@@ -1162,6 +1176,115 @@ function MangaUpdatesSearchModal({ mangaId, defaultQuery, onApplied, onClose }) 
                 onClick={() => handleApply(r)}
               >
                 {applying === r.mangaupdates_id ? '...' : 'Use'}
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── MangaBaka Search Modal ──────────────────────────────────────────────
+function MangaBakaSearchModal({ mangaId, defaultQuery, onApplied, onClose }) {
+  const [query, setQuery] = useState(defaultQuery || '');
+  const [results, setResults] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [applying, setApplying] = useState(null);
+  const [searchError, setSearchError] = useState(null);
+
+  const doSearch = useCallback(async (q) => {
+    if (!q.trim()) return;
+    setSearching(true);
+    setSearchError(null);
+    try {
+      const data = await api.searchMangaBaka(q.trim());
+      setResults(data);
+      if (data.length === 0) setSearchError('No results found.');
+    } catch (err) {
+      setSearchError('Search failed: ' + err.message);
+    } finally {
+      setSearching(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (defaultQuery) doSearch(defaultQuery);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function handleApply(result) {
+    setApplying(result.mangabaka_id);
+    try {
+      const updated = await api.applyMangaBakaMetadata(mangaId, result.mangabaka_id);
+      onApplied(updated);
+    } catch (err) {
+      appAlert('Failed to apply: ' + err.message);
+      setApplying(null);
+    }
+  }
+
+  function handleKeyDown(e) {
+    if (e.key === 'Enter') doSearch(query);
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-box" onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2 className="modal-title">Search MangaBaka</h2>
+          <button className="modal-close" onClick={onClose}>✕</button>
+        </div>
+
+        <div className="modal-search-row">
+          <input
+            className="modal-search-input"
+            type="text"
+            placeholder="Search manga title..."
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            onKeyDown={handleKeyDown}
+            autoFocus
+          />
+          <button
+            className="btn btn-primary"
+            onClick={() => doSearch(query)}
+            disabled={searching || !query.trim()}
+          >
+            {searching ? '...' : 'Search'}
+          </button>
+        </div>
+
+        <div className="modal-results">
+          {searchError && <p className="modal-error">{searchError}</p>}
+          {results.map(r => (
+            <div key={r.mangabaka_id} className="modal-result-row">
+              {r.cover_url && (
+                <img
+                  className="modal-result-cover"
+                  src={r.cover_url}
+                  alt={r.title}
+                  loading="lazy"
+                />
+              )}
+              <div className="modal-result-info">
+                <p className="modal-result-title">{r.title}</p>
+                <p className="modal-result-meta">
+                  {r.year && <span>{r.year}</span>}
+                  {r.status && <span>{r.status}</span>}
+                  {r.score && <span>★ {r.score.toFixed(1)}</span>}
+                </p>
+                {r.genres && r.genres.length > 0 && (
+                  <p className="modal-result-genres">
+                    {r.genres.slice(0, 4).join(' · ')}
+                  </p>
+                )}
+              </div>
+              <button
+                className="btn btn-primary modal-result-btn"
+                disabled={applying === r.mangabaka_id}
+                onClick={() => handleApply(r)}
+              >
+                {applying === r.mangabaka_id ? '...' : 'Use'}
               </button>
             </div>
           ))}
@@ -1911,7 +2034,8 @@ export default function MangaDetail() {
   const [showDoujinshiSearch, setShowDoujinshiSearch] = useState(false);
   const [showMALSearch, setShowMALSearch] = useState(false);
   const [showMangaUpdatesSearch, setShowMangaUpdatesSearch] = useState(false);
-  const [metaSource, setMetaSource] = useState('anilist'); // 'anilist' | 'myanimelist' | 'mangaupdates' | 'doujinshi'
+  const [showMangaBakaSearch, setShowMangaBakaSearch] = useState(false);
+  const [metaSource, setMetaSource] = useState('anilist'); // 'anilist' | 'myanimelist' | 'mangaupdates' | 'mangabaka' | 'doujinshi'
 
   // AniList reading status
   const [anilistStatus, setAnilistStatus] = useState(null); // null = loading
@@ -2474,18 +2598,45 @@ export default function MangaDetail() {
     }
   }
 
+  function handleMangaBakaMetadataApplied(updated) {
+    setManga(prev => ({ ...prev, ...updated, chapters: prev.chapters, progress: prev.progress }));
+    setCoverBust(Date.now());
+    setShowMangaBakaSearch(false);
+    setShowMetaModal(true);
+    setMetaMessage({ type: 'success', text: 'Metadata applied from MangaBaka.' });
+  }
+
+  async function handleFetchMangaBakaMetadata() {
+    setFetchingMeta(true);
+    setMetaMessage(null);
+    try {
+      const result = await api.refreshMangaBakaMetadata(id);
+      if (!result.found) {
+        setMetaMessage({ type: 'notfound', text: result.message || 'No match found on MangaBaka.' });
+      } else {
+        setManga(prev => ({ ...prev, ...result.data, chapters: prev.chapters, progress: prev.progress }));
+        setCoverBust(Date.now());
+        setMetaMessage({ type: 'success', text: 'Metadata refreshed from MangaBaka.' });
+      }
+    } catch (err) {
+      setMetaMessage({ type: 'error', text: 'Error: ' + err.message });
+    } finally {
+      setFetchingMeta(false);
+    }
+  }
+
   async function handleExportMangaMetadata(source) {
     setExportingMangaMeta(true);
     setMetaMessage(null);
     try {
       await api.exportMangaMetadata(id, source);
-      const friendly = source === 'anilist'
-        ? 'AniList'
-        : source === 'myanimelist'
-          ? 'MyAnimeList'
-          : source === 'doujinshi'
-            ? 'Doujinshi.info'
-            : null;
+      const friendly = {
+        anilist:      'AniList',
+        myanimelist:  'MyAnimeList',
+        mangaupdates: 'MangaUpdates',
+        mangabaka:    'MangaBaka',
+        doujinshi:    'Doujinshi.info',
+      }[source];
       setMetaMessage({
         type: 'success',
         text: friendly
@@ -2869,6 +3020,7 @@ export default function MangaDetail() {
                     { key: 'anilist_score',      label: 'AniList' },
                     { key: 'mal_score',          label: 'MAL' },
                     { key: 'mangaupdates_score', label: 'MangaUpdates' },
+                    { key: 'mangabaka_score',    label: 'MangaBaka' },
                   ];
                   const present = RATING_SOURCES.filter(s => manga[s.key] != null);
                   if (present.length > 0) {
@@ -2891,6 +3043,8 @@ export default function MangaDetail() {
                   <span className="detail-source">
                     {manga.metadata_source === 'local'
                       ? 'Local'
+                      : manga.metadata_source === 'mangabaka' && manga.mangabaka_id
+                        ? <a href={`https://mangabaka.org/${manga.mangabaka_id}`} target="_blank" rel="noreferrer">MangaBaka</a>
                       : manga.anilist_id
                         ? <a href={`https://anilist.co/manga/${manga.anilist_id}`} target="_blank" rel="noreferrer">AniList</a>
                         : 'AniList'
@@ -3340,6 +3494,7 @@ export default function MangaDetail() {
                   <option value="anilist">AniList</option>
                   <option value="myanimelist">MyAnimeList</option>
                   <option value="mangaupdates">MangaUpdates</option>
+                  <option value="mangabaka">MangaBaka</option>
                   <option value="doujinshi">Doujinshi.info</option>
                 </select>
               </div>
@@ -3351,6 +3506,8 @@ export default function MangaDetail() {
                     ? 'Link this manga to a MyAnimeList entry to populate its title, cover image, description, genres, score, and release status.'
                     : metaSource === 'mangaupdates'
                       ? 'Link this manga to a MangaUpdates entry to populate its title, cover image, description, genres, score, and release status.'
+                    : metaSource === 'mangabaka'
+                      ? 'Link this manga to a MangaBaka entry to populate its title, cover image, description, genres, score, and release status.'
                       : 'Link this manga to a Doujinshi.info entry to populate its title, cover image, year, and tags.'}
                 {' '}Linked metadata will not be overwritten by local JSON files.
               </p>
@@ -3378,6 +3535,13 @@ export default function MangaDetail() {
                               Linked to MangaUpdates
                               {manga.mangaupdates_id && (
                                 <a href={`https://www.mangaupdates.com/series.html?id=${manga.mangaupdates_id}`} target="_blank" rel="noreferrer"> ↗</a>
+                              )}
+                            </span>
+                        : manga.metadata_source === 'mangabaka'
+                          ? <span className="meta-status-badge meta-status-mangabaka">
+                              Linked to MangaBaka
+                              {manga.mangabaka_id && (
+                                <a href={`https://mangabaka.org/${manga.mangabaka_id}`} target="_blank" rel="noreferrer"> ↗</a>
                               )}
                             </span>
                           : manga.metadata_source === 'doujinshi'
@@ -3550,6 +3714,57 @@ export default function MangaDetail() {
                     </div>
                   )}
                 </div>
+              ) : metaSource === 'mangabaka' ? (
+                <div className="meta-modal-actions">
+                  <div className="meta-modal-action-row">
+                    <div className="meta-modal-action-info">
+                      <span className="meta-modal-action-label">{hasMetadata ? 'Re-fetch Metadata' : 'Fetch Metadata'}</span>
+                      <span className="meta-modal-action-desc">
+                        Automatically search MangaBaka by this manga's title and apply the closest match.
+                      </span>
+                    </div>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={handleFetchMangaBakaMetadata}
+                      disabled={fetchingMeta}
+                    >
+                      {fetchingMeta ? 'Fetching…' : hasMetadata ? 'Re-fetch' : 'Fetch'}
+                    </button>
+                  </div>
+                  <div className="meta-modal-action-row">
+                    <div className="meta-modal-action-info">
+                      <span className="meta-modal-action-label">Search Manually</span>
+                      <span className="meta-modal-action-desc">
+                        Browse MangaBaka search results and choose the correct entry yourself.
+                      </span>
+                    </div>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => { setShowMetaModal(false); setShowMangaBakaSearch(true); }}
+                    >
+                      Search
+                    </button>
+                  </div>
+                  {manga.mangabaka_id && (
+                    <div className="meta-modal-action-row">
+                      <div className="meta-modal-action-info">
+                        <span className="meta-modal-action-label">Export as JSON</span>
+                        <span className="meta-modal-action-desc">
+                          Read this manga's previously-fetched MangaBaka record from cache and save it as
+                          <code>metadata.json</code> in the manga's folder. Any existing
+                          <code>metadata.json</code> will be overwritten.
+                        </span>
+                      </div>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => handleExportMangaMetadata('mangabaka')}
+                        disabled={exportingMangaMeta}
+                      >
+                        {exportingMangaMeta ? 'Exporting…' : 'Export'}
+                      </button>
+                    </div>
+                  )}
+                </div>
               ) : (
                 <div className="meta-modal-actions">
                   <div className="meta-modal-action-row">
@@ -3605,6 +3820,7 @@ export default function MangaDetail() {
               {((metaSource === 'anilist'      && manga.anilist_id)      ||
                 (metaSource === 'myanimelist'  && manga.mal_id)          ||
                 (metaSource === 'mangaupdates' && manga.mangaupdates_id) ||
+                (metaSource === 'mangabaka'    && manga.mangabaka_id)    ||
                 (metaSource === 'doujinshi'    && manga.doujinshi_id)) && (
                 <div className="meta-modal-actions">
                   <div className="meta-modal-action-row">
@@ -3615,6 +3831,7 @@ export default function MangaDetail() {
                         {metaSource === 'anilist' ? 'AniList'
                           : metaSource === 'myanimelist' ? 'MyAnimeList'
                           : metaSource === 'mangaupdates' ? 'MangaUpdates'
+                          : metaSource === 'mangabaka' ? 'MangaBaka'
                           : 'Doujinshi.info'}.{' '}
                         {manga.metadata_source === metaSource
                           ? 'All fetched metadata will be cleared.'
@@ -3669,6 +3886,15 @@ export default function MangaDetail() {
           defaultQuery={manga.title}
           onApplied={handleMangaUpdatesMetadataApplied}
           onClose={() => setShowMangaUpdatesSearch(false)}
+        />
+      )}
+
+      {showMangaBakaSearch && (
+        <MangaBakaSearchModal
+          mangaId={id}
+          defaultQuery={manga.title}
+          onApplied={handleMangaBakaMetadataApplied}
+          onClose={() => setShowMangaBakaSearch(false)}
         />
       )}
 

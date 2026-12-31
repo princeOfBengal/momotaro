@@ -29,10 +29,40 @@ const ANILIST = [
   { id: 4, format: 'MANGA', english: 'Horimiya', romaji: 'Horimiya', score: 82 },
   { id: 5, format: 'MANGA', english: 'Naruto', romaji: 'NARUTO', score: 79 },
 ];
-const requests = { anilist: [], mal: [], mu: [], cover: [] };
+const requests = { anilist: [], mal: [], mu: [], mb: [], cover: [] };
 let malDown = false;
 let muRating = 6.5;
 let muGate = null; // promise the MangaUpdates by-ID reply waits for
+
+// Like the live API: batch replies leave out merged and deleted series.
+const MANGABAKA = {
+  90: { id: 90, state: 'active', title: 'MB title', romanized_title: 'MB romaji', native_title: null,
+        titles: [{ language: 'en', title: 'MB other name' }], type: 'manga', status: 'completed', rating: 73.6,
+        published: { start_date: '2014-05-01' }, genres: ['slice_of_life', 'sci-fi'],
+        authors: ['Writer'], artists: ['Writer', 'Artist'],
+        description: 'By *the* **author** of [Other](https://x.test/1).<br>2 * 3 * 4\n\n\\- point',
+        cover: { url_template: 'https://covers.test/w{width}/mb.{format}', raw: { url: 'https://covers.test/raw' } } },
+  91: { id: 91, state: 'merged', merged_with: 90, title: 'Old entry', rating: 10 },
+  92: { id: 92, state: 'active', title: 'Unrated', rating: null, status: 'something new' },
+};
+let mbRateLimited = 0; // how many of the next MangaBaka requests answer 429
+
+function mangabakaReply(url) {
+  const { pathname, searchParams } = new URL(url);
+  if (mbRateLimited > 0) { mbRateLimited--; return [429, { status: 429, message: 'Too Many Requests' }]; }
+  if (pathname === '/v1/series/search') {
+    const known = new Set(['q', 'limit', 'page', 'type_not']);
+    if ([...searchParams.keys()].some(k => !known.has(k))) return [400, { status: 400, message: 'Unrecognized key' }];
+    const q = searchParams.get('q').toLowerCase();
+    return [200, { status: 200, data: Object.values(MANGABAKA).filter(m => m.title.toLowerCase().includes(q)) }];
+  }
+  if (pathname === '/v1/series/batch') {
+    const series = searchParams.getAll('id').map(id => MANGABAKA[id]).filter(m => m?.state === 'active');
+    return [200, { status: 200, data: series }];
+  }
+  const series = MANGABAKA[pathname.split('/').pop()];
+  return series ? [200, { status: 200, data: series }] : [404, { status: 404, message: 'NOT_FOUND' }];
+}
 
 const toMedia = m => ({
   id: m.id, format: m.format, synonyms: [], status: 'FINISHED', genres: ['Drama'],
@@ -69,10 +99,10 @@ function anilistReply({ query, variables }) {
   return [200, { data }];
 }
 
-function respond(status, body) {
+function respond(status, body, extraHeaders = {}) {
   return {
     ok: status < 400, status,
-    headers: { get: h => ({ 'x-ratelimit-limit': '6000', 'content-type': 'application/json' }[h.toLowerCase()] ?? null) },
+    headers: { get: h => ({ 'x-ratelimit-limit': '6000', 'content-type': 'application/json', ...extraHeaders }[h.toLowerCase()] ?? null) },
     json: async () => body,
     text: async () => JSON.stringify(body),
   };
@@ -97,6 +127,10 @@ async function fakeFetch(url, opts = {}) {
     if (url.endsWith('/series/999')) return respond(404, {});
     if (muGate) await muGate;
     return respond(200, { series_id: 80, title: 'MU title', bayesian_rating: muRating });
+  }
+  if (url.startsWith('https://api.mangabaka.org')) {
+    requests.mb.push(url);
+    return respond(...mangabakaReply(url), { 'retry-after': '1' });
   }
   requests.cover.push(url);
   return respond(404, {});
@@ -303,6 +337,60 @@ async function test(name, fn) {
     assert.deepStrictEqual([r.anilist_score, r.mangaupdates_score], [8.2, 6.5]);
   });
 
+  await test('MangaBaka ranks below MangaUpdates and above Doujinshi.info', async () => {
+    const { lib, ids } = makeLibrary([
+      { folder: 'MB title', title: 'Mine', metadata_source: 'mangaupdates', mangaupdates_id: 80 },
+      { folder: 'MB title (Digital)', title: 'Theirs', metadata_source: 'doujinshi', doujinshi_id: 'slug' },
+    ]);
+    const { result } = await pull(lib, 'mangabaka');
+    assert.deepStrictEqual([result.linked, result.applied, result.errors], [1, 1, 0]);
+
+    const a = row(ids[0]);
+    assert.deepStrictEqual([a.mangabaka_id, a.metadata_source, a.title], [90, 'mangaupdates', 'Mine']);
+    assert.deepStrictEqual([a.mangaupdates_score, a.mangabaka_score, a.score], [6.5, 7.4, 7]);
+
+    const b = row(ids[1]);
+    assert.deepStrictEqual([b.mangabaka_id, b.doujinshi_id, b.metadata_source], [90, 'slug', 'mangabaka']);
+    assert.deepStrictEqual([b.title, b.status, b.year, b.author], ['MB title', 'FINISHED', 2014, 'Writer, Artist']);
+    assert.deepStrictEqual(JSON.parse(b.genres), ['Slice of Life', 'Sci-Fi']);
+    assert.strictEqual(b.description, 'By the author of Other.\n2 * 3 * 4\n\n- point');
+    assert.ok(requests.cover.includes('https://covers.test/w480/mb.jpg'), 'a resized cover, not the original');
+  });
+
+  await test('breaking the MangaUpdates link falls back to MangaBaka before Doujinshi.info', async () => {
+    const { ids } = makeLibrary([{ folder: 'x', title: 'MU title', metadata_source: 'mangaupdates',
+      mangaupdates_id: 80, mangaupdates_score: 6.5, mangabaka_id: 90, doujinshi_id: 'slug' }]);
+    const resp = await fetch(`${base}/api/manga/${ids[0]}/reset-metadata`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: 'mangaupdates' }),
+    });
+    assert.strictEqual(resp.status, 200);
+    const r = row(ids[0]);
+    assert.deepStrictEqual([r.metadata_source, r.title, r.mangaupdates_id, r.mangabaka_id, r.score],
+      ['mangabaka', 'MB title', null, 90, 7.4]);
+  });
+
+  await test('MangaBaka ratings: batched, following merges, and backing off when rate limited', async () => {
+    const { lib, ids } = makeLibrary([
+      { folder: 'current', anilist_id: 4, mangabaka_id: 90 },
+      { folder: 'merged', anilist_id: 4, mangabaka_id: 91 },
+      { folder: 'unrated', anilist_id: 4, mangabaka_id: 92, mangabaka_score: 3 },
+      { folder: 'gone', anilist_id: 4, mangabaka_id: 999, mangabaka_score: 5 },
+    ]);
+    mbRateLimited = 1;
+    const { result } = await pull(lib);
+    assert.strictEqual(result.errors, 1);
+    assert.deepStrictEqual(ids.map(id => row(id).mangabaka_score), [7.4, 7.4, null, 5]);
+    assert.strictEqual(requests.mb.filter(u => u.includes('/series/batch')).length, 2, 'one batch, retried once');
+  });
+
+  await test('applying a merged MangaBaka entry stores the ID that replaced it', async () => {
+    const { ids } = makeLibrary([{ folder: 'x' }]);
+    const resp = await fetch(`${base}/api/manga/${ids[0]}/apply-mangabaka-metadata`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mangabaka_id: 91 }),
+    });
+    assert.strictEqual((await resp.json()).data.mangabaka_id, 90);
+  });
+
   await test('an unrated MangaUpdates series does not drag the average down', async () => {
     const { lib, ids } = makeLibrary([
       { folder: 'x', anilist_id: 4, mangaupdates_id: 80, mangaupdates_score: 0, score: 4 },
@@ -351,6 +439,7 @@ async function test(name, fn) {
       ['apply-metadata', { anilist_id: 999 }],
       ['apply-mal-metadata', { mal_id: 999 }],
       ['apply-mangaupdates-metadata', { mangaupdates_id: 999 }],
+      ['apply-mangabaka-metadata', { mangabaka_id: 999 }],
     ]) {
       const resp = await fetch(`${base}/api/manga/${ids[0]}/${route}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -366,6 +455,7 @@ async function test(name, fn) {
       { folder: 'mal', metadata_source: 'local', mal_id: 70 },
       { folder: 'full', metadata_source: 'anilist', anilist_id: 4 },
       { folder: 'picked', metadata_source: 'local', mal_id: 70, cover_user_set: 1 },
+      { folder: 'mb', metadata_source: 'local', mangabaka_id: 90 },
     ]);
     const write = (name, text) => { ensureShardDir(name); fs.writeFileSync(thumbnailPath(name), text); };
     const active = id => fs.readFileSync(thumbnailPath(`${id}.webp`), 'utf8');
@@ -373,7 +463,7 @@ async function test(name, fn) {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source }),
     }).then(r => assert.strictEqual(r.status, 200));
 
-    const columns = ['doujinshi_cover', 'mal_cover', 'anilist_cover', 'mal_cover'];
+    const columns = ['doujinshi_cover', 'mal_cover', 'anilist_cover', 'mal_cover', 'mangabaka_cover'];
     ids.forEach((id, i) => {
       write(`${id}_src.webp`, 'provider');
       write(`${id}_original.webp`, 'original');
@@ -386,7 +476,8 @@ async function test(name, fn) {
     await breakLink(ids[1], 'myanimelist');
     await breakLink(ids[2]);
     await breakLink(ids[3], 'myanimelist');
-    assert.deepStrictEqual(ids.map(active), ['original', 'original', 'original', 'picked']);
+    await breakLink(ids[4], 'mangabaka');
+    assert.deepStrictEqual(ids.map(active), ['original', 'original', 'original', 'picked', 'original']);
     ids.forEach((id, i) => assert.strictEqual(row(id)[columns[i]], null));
   });
 

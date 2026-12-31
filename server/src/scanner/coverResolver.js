@@ -7,7 +7,8 @@ const { thumbnailPath, ensureShardDir } = require('./thumbnailPaths');
 // still pick its visible cover by this order, falling back to the scanner-
 // generated original only when no third-party cover is on disk.
 //
-//   AniList > MyAnimeList > MangaUpdates > Doujinshi.info > original scan
+//   AniList > MyAnimeList > MangaUpdates > MangaBaka > Doujinshi.info >
+//   original scan
 //
 // "User-set" covers (chapter pages, manual picks, set-thumbnail-from-file)
 // short-circuit the priority — see `reinforceActiveCover` below.
@@ -15,6 +16,7 @@ const COVER_PRIORITY_FIELDS = [
   'anilist_cover',
   'mal_cover',
   'mangaupdates_cover',
+  'mangabaka_cover',
   'doujinshi_cover',
   'original_cover',
 ];
@@ -76,7 +78,8 @@ function pickPriorityCoverFilename(manga) {
 function reinforceActiveCover(db, mangaId, { force = false } = {}) {
   const row = db.prepare(`
     SELECT id, cover_user_set, cover_image,
-           anilist_cover, mal_cover, mangaupdates_cover, doujinshi_cover, original_cover
+           anilist_cover, mal_cover, mangaupdates_cover, mangabaka_cover, doujinshi_cover,
+           original_cover
     FROM manga WHERE id = ?
   `).get(mangaId);
   if (!row) return { changed: false, reason: 'not_found' };
@@ -152,6 +155,7 @@ function reinforceAllCovers(db, { libraryId = null, force = false } = {}) {
     changed_to_anilist:    0,
     changed_to_mal:        0,
     changed_to_mu:         0,
+    changed_to_mangabaka:  0,
     changed_to_doujinshi:  0,
     changed_to_original:   0,
     kept_user:             0,
@@ -167,6 +171,7 @@ function reinforceAllCovers(db, { libraryId = null, force = false } = {}) {
           anilist_cover:      'changed_to_anilist',
           mal_cover:          'changed_to_mal',
           mangaupdates_cover: 'changed_to_mu',
+          mangabaka_cover:    'changed_to_mangabaka',
           doujinshi_cover:    'changed_to_doujinshi',
           original_cover:     'changed_to_original',
         };

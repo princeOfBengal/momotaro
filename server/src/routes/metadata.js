@@ -12,6 +12,10 @@ const {
   fetchFromMangaUpdates, searchMangaUpdates, fetchByMangaUpdatesId,
   fetchBatchByMangaUpdatesIds, fetchBatchFromMangaUpdates,
 } = require('../metadata/mangaupdates');
+const {
+  fetchFromMangaBaka, searchMangaBaka, fetchByMangaBakaId,
+  fetchBatchByMangaBakaIds, fetchBatchFromMangaBaka, MB_MAX_IDS_PER_REQUEST,
+} = require('../metadata/mangabaka');
 const { getCached: getCachedMetadata } = require('../metadata/cache');
 const taskRegistry = require('../admin/taskRegistry');
 const genresCache = require('../genresCache');
@@ -75,10 +79,10 @@ function setCachedListEntry(db, userId, mediaId, entry) {
 
 // Display priority for the metadata fields shown in the UI.
 //
-//   local > anilist > myanimelist > mangaupdates > doujinshi > none
+//   local > anilist > myanimelist > mangaupdates > mangabaka > doujinshi > none
 //
 // A manga can be linked to any combination of AniList / MAL / MangaUpdates /
-// Doujinshi simultaneously — adding one linkage never breaks another. The
+// MangaBaka / Doujinshi simultaneously — adding one linkage never breaks another. The
 // displayed metadata source (`metadata_source`) is whichever **currently
 // linked** source has the highest priority among the linkages plus any
 // local JSON. `metadata_source` is therefore the visible-fields source,
@@ -86,10 +90,11 @@ function setCachedListEntry(db, userId, mediaId, entry) {
 const DISPLAY_PRIORITY = {
   none:         -1,
   doujinshi:     0,
-  mangaupdates:  1,
-  myanimelist:   2,
-  anilist:       3,
-  local:         4,
+  mangabaka:     1,
+  mangaupdates:  2,
+  myanimelist:   3,
+  anilist:       4,
+  local:         5,
 };
 
 function priorityOf(source) {
@@ -134,6 +139,7 @@ function applyMetadataToDb(db, manga, result, source) {
   const anilistId      = source === 'anilist'      ? (result.anilist_id      ?? null) : null;
   const malId          = source === 'myanimelist'  ? (result.mal_id          ?? null) : null;
   const muId           = source === 'mangaupdates' ? (result.mangaupdates_id ?? null) : null;
+  const mangabakaId    = source === 'mangabaka'    ? (result.mangabaka_id    ?? null) : null;
   const doujinshiId    = source === 'doujinshi'    ? (result.doujinshi_id    ?? null) : null;
 
   // Per-source ratings are stored independently of which source is displayed
@@ -146,6 +152,7 @@ function applyMetadataToDb(db, manga, result, source) {
     anilist_score:      source === 'anilist'      ? (result.score ?? null) : (manga.anilist_score ?? null),
     mal_score:          source === 'myanimelist'  ? (result.score ?? null) : (manga.mal_score ?? null),
     mangaupdates_score: source === 'mangaupdates' ? (result.score ?? null) : (manga.mangaupdates_score ?? null),
+    mangabaka_score:    source === 'mangabaka'    ? (result.score ?? null) : (manga.mangabaka_score ?? null),
     local_score:        manga.local_score ?? null,
   };
   const aggregateScore = computeAggregateScore(nextScores);
@@ -161,11 +168,13 @@ function applyMetadataToDb(db, manga, result, source) {
         anilist_score      = ?,
         mal_score          = ?,
         mangaupdates_score = ?,
+        mangabaka_score    = ?,
         score              = ?,
         author             = ?,
         anilist_id         = COALESCE(?, anilist_id),
         mal_id             = COALESCE(?, mal_id),
         mangaupdates_id    = COALESCE(?, mangaupdates_id),
+        mangabaka_id       = COALESCE(?, mangabaka_id),
         doujinshi_id       = COALESCE(?, doujinshi_id),
         metadata_source    = ?,
         updated_at         = unixepoch()
@@ -177,9 +186,10 @@ function applyMetadataToDb(db, manga, result, source) {
       result.year,
       JSON.stringify(result.genres ?? []),
       nextScores.anilist_score, nextScores.mal_score, nextScores.mangaupdates_score,
+      nextScores.mangabaka_score,
       aggregateScore,
       result.author ?? null,
-      anilistId, malId, muId, doujinshiId,
+      anilistId, malId, muId, mangabakaId, doujinshiId,
       source,
       manga.id
     );
@@ -189,17 +199,20 @@ function applyMetadataToDb(db, manga, result, source) {
         anilist_score      = ?,
         mal_score          = ?,
         mangaupdates_score = ?,
+        mangabaka_score    = ?,
         score              = ?,
         anilist_id         = COALESCE(?, anilist_id),
         mal_id             = COALESCE(?, mal_id),
         mangaupdates_id    = COALESCE(?, mangaupdates_id),
+        mangabaka_id       = COALESCE(?, mangabaka_id),
         doujinshi_id       = COALESCE(?, doujinshi_id),
         updated_at         = unixepoch()
       WHERE id = ?
     `).run(
       nextScores.anilist_score, nextScores.mal_score, nextScores.mangaupdates_score,
+      nextScores.mangabaka_score,
       aggregateScore,
-      anilistId, malId, muId, doujinshiId, manga.id
+      anilistId, malId, muId, mangabakaId, doujinshiId, manga.id
     );
   }
 
@@ -213,7 +226,7 @@ function applyMetadataToDb(db, manga, result, source) {
  */
 function recomputeAggregateScore(db, mangaId) {
   const row = db.prepare(
-    'SELECT anilist_score, mal_score, mangaupdates_score, local_score FROM manga WHERE id = ?'
+    'SELECT anilist_score, mal_score, mangaupdates_score, mangabaka_score, local_score FROM manga WHERE id = ?'
   ).get(mangaId);
   if (!row) return;
   db.prepare('UPDATE manga SET score = ?, updated_at = unixepoch() WHERE id = ?')
@@ -226,10 +239,10 @@ function recomputeAggregateScore(db, mangaId) {
  *
  * Active-cover assignment is **not** done here — the caller is expected
  * to invoke `reinforceActiveCover()` from coverResolver afterward, which
- * applies the priority order (anilist > mal > mu > doujinshi > original)
- * and respects the per-manga `cover_user_set` flag.
+ * applies the priority order (anilist > mal > mu > mangabaka > doujinshi >
+ * original) and respects the per-manga `cover_user_set` flag.
  *
- * source: 'anilist' | 'myanimelist' | 'mangaupdates' | 'doujinshi'
+ * source: 'anilist' | 'myanimelist' | 'mangaupdates' | 'mangabaka' | 'doujinshi'
  * Runs best-effort — never throws so metadata apply never fails due to a bad image.
  */
 async function fetchAndStoreCover(db, mangaId, coverUrl, source) {
@@ -246,6 +259,7 @@ async function fetchAndStoreCover(db, mangaId, coverUrl, source) {
       anilist:      { suffix: 'anilist', dbField: 'anilist_cover'      },
       myanimelist:  { suffix: 'mal',     dbField: 'mal_cover'          },
       mangaupdates: { suffix: 'mu',      dbField: 'mangaupdates_cover' },
+      mangabaka:    { suffix: 'mb',      dbField: 'mangabaka_cover'    },
       doujinshi:    { suffix: 'dj',      dbField: 'doujinshi_cover'    },
     };
     const meta = SOURCE_META[source];
@@ -280,15 +294,16 @@ async function fetchAndStoreCover(db, mangaId, coverUrl, source) {
 //      This is `becameDisplay` — same semantics as before.
 //
 //   2. **Linkage IDs** (anilist_id / mal_id / mangaupdates_id /
-//      doujinshi_id) are preserved via COALESCE on every write so adding
+//      mangabaka_id / doujinshi_id) are preserved via COALESCE on every write so adding
 //      a new linkage never clobbers another.
 //
 //   3. **Active cover** is decoupled from display source. The fetched
 //      image always lands in its source-specific column (anilist_cover,
-//      mal_cover, mangaupdates_cover, doujinshi_cover); then
+//      mal_cover, mangaupdates_cover, mangabaka_cover, doujinshi_cover); then
 //      `reinforceActiveCover` decides whether the visible
 //      `<mangaId>.webp` should be re-pointed at it based on:
-//        • the global priority (anilist > mal > mu > doujinshi > original), and
+//        • the global priority (anilist > mal > mu > mangabaka > doujinshi >
+//          original), and
 //        • the per-manga `cover_user_set` flag (a manual user pick wins).
 //      So a fresh MAL apply on an AniList-covered manga downloads the
 //      MAL cover for the Thumbnail Picker but leaves the visible cover
@@ -306,7 +321,7 @@ async function applyMetadataToManga(db, manga, result, source) {
 // route below and the scan-end priority enforcement pass.
 //
 // Walks third-party linkages in display priority (anilist > mal >
-// mangaupdates > doujinshi), skipping the broken source and any whose ID
+// mangaupdates > mangabaka > doujinshi), skipping the broken source and any whose ID
 // column is already NULL. For each candidate it tries the on-disk
 // per-source metadata cache first (populated whenever any fetch-by-id call
 // runs against that source) and only falls back to a live upstream fetch
@@ -319,7 +334,7 @@ async function applyMetadataToManga(db, manga, result, source) {
 // reset row has metadata_source='none', which has the lowest priority.
 //
 // Local metadata is intentionally not handled here: at apply time, local
-// (priority 4) outranks every third-party source, so the only way for the
+// (highest priority) outranks every third-party source, so the only way for the
 // displayed source to be a third party is for `metadata.json` to not exist.
 // If a user later drops a `metadata.json` it will be picked up by the next
 // scan; nothing to read at reset time.
@@ -356,6 +371,12 @@ async function applyFallbackMetadata(db, mangaId, brokenSource) {
       id: fresh.mangaupdates_id,
       cacheKey: () => Number(fresh.mangaupdates_id),
       networkFetch: () => fetchByMangaUpdatesId(Number(fresh.mangaupdates_id)),
+    },
+    {
+      source: 'mangabaka',
+      id: fresh.mangabaka_id,
+      cacheKey: () => Number(fresh.mangabaka_id),
+      networkFetch: () => fetchByMangaBakaId(Number(fresh.mangabaka_id)),
     },
     {
       source: 'doujinshi',
@@ -398,7 +419,7 @@ async function applyFallbackMetadata(db, mangaId, brokenSource) {
 
 // Choose the metadata source a manga *should* be displaying based on its
 // current linkages, in display priority order (local > anilist > mal >
-// mangaupdates > doujinshi). Returns the source name or null if the manga
+// mangaupdates > mangabaka > doujinshi). Returns the source name or null if the manga
 // has no linkages at all (in which case no enforcement is needed).
 //
 // `local` is treated as already-correct: when local metadata.json exists,
@@ -410,6 +431,7 @@ function desiredMetadataSource(row) {
   if (row.anilist_id)           return 'anilist';
   if (row.mal_id)               return 'myanimelist';
   if (row.mangaupdates_id)      return 'mangaupdates';
+  if (row.mangabaka_id)         return 'mangabaka';
   if (row.doujinshi_id)         return 'doujinshi';
   return null;
 }
@@ -430,7 +452,7 @@ function desiredMetadataSource(row) {
 // pings unless the cache is missing for the chosen source.
 async function enforceMetadataPriorityForLibrary(db, libraryId) {
   const rows = db.prepare(`
-    SELECT id, metadata_source, anilist_id, mal_id, mangaupdates_id, doujinshi_id
+    SELECT id, metadata_source, anilist_id, mal_id, mangaupdates_id, mangabaka_id, doujinshi_id
     FROM manga
     WHERE library_id = ?
   `).all(libraryId);
@@ -730,18 +752,73 @@ router.post('/manga/:id/refresh-mangaupdates-metadata', asyncWrapper(async (req,
   });
 }));
 
+// GET /api/mangabaka/search?q=...&page=1 — manual MangaBaka search returning up
+// to 10 results. The series endpoints are public, so there is no key to set.
+router.get('/mangabaka/search', asyncWrapper(async (req, res) => {
+  const { q, page = '1' } = req.query;
+  if (!q || !q.trim()) return res.status(400).json({ error: 'q parameter is required' });
+
+  const results = await searchMangaBaka(q.trim(), parseInt(page, 10));
+  res.json({ data: results });
+}));
+
+// POST /api/manga/:id/apply-mangabaka-metadata — apply a specific MangaBaka
+// entry by ID (selected via the manual search modal).
+router.post('/manga/:id/apply-mangabaka-metadata', asyncWrapper(async (req, res) => {
+  const db = getDb();
+  const manga = db.prepare('SELECT * FROM manga WHERE id = ?').get(req.params.id);
+  if (!manga) return res.status(404).json({ error: 'Manga not found' });
+
+  const mangabakaId = Number(req.body.mangabaka_id);
+  if (!Number.isInteger(mangabakaId) || mangabakaId <= 0) {
+    return res.status(400).json({ error: 'mangabaka_id is required' });
+  }
+
+  const result = await fetchByMangaBakaId(mangabakaId);
+  if (!result) return res.status(404).json({ error: 'Entry not found on MangaBaka' });
+
+  await applyMetadataToManga(db, manga, result, 'mangabaka');
+
+  const updated = db.prepare('SELECT * FROM manga WHERE id = ?').get(manga.id);
+  res.json({ data: { ...updated, genres: safeJsonParse(updated.genres, []) } });
+}));
+
+// POST /api/manga/:id/refresh-mangabaka-metadata — auto-fetch from MangaBaka by
+// title. Returns { found: false } when there's no match.
+router.post('/manga/:id/refresh-mangabaka-metadata', asyncWrapper(async (req, res) => {
+  const db = getDb();
+  const manga = db.prepare('SELECT * FROM manga WHERE id = ?').get(req.params.id);
+  if (!manga) return res.status(404).json({ error: 'Manga not found' });
+
+  const result = await fetchFromMangaBaka(manga.title);
+  if (!result) {
+    return res.json({ found: false, message: 'No match found on MangaBaka for this title.' });
+  }
+
+  await applyMetadataToManga(db, manga, result, 'mangabaka');
+
+  const updated = db.prepare('SELECT * FROM manga WHERE id = ?').get(manga.id);
+  res.json({
+    found: true,
+    data: { ...updated, genres: safeJsonParse(updated.genres, []) },
+  });
+}));
+
 // How many titles go to the provider clients at a time during a bulk pull. The
 // DB is written after each chunk, so progress survives a restart. Pacing and
 // concurrency live in the clients; ten aliases is a third of AniList's budget
 // when it is degraded to 30 req/min.
-const SEARCH_CHUNK_SIZE = { anilist: 10, myanimelist: 30, mangaupdates: 30, doujinshi: 10 };
-const RATING_CHUNK_SIZE = { anilist: ANILIST_MAX_IDS_PER_REQUEST, myanimelist: 30, mangaupdates: 30 };
+const SEARCH_CHUNK_SIZE = { anilist: 10, myanimelist: 30, mangaupdates: 30, mangabaka: 10, doujinshi: 10 };
+const RATING_CHUNK_SIZE = {
+  anilist: ANILIST_MAX_IDS_PER_REQUEST, myanimelist: 30, mangaupdates: 30, mangabaka: MB_MAX_IDS_PER_REQUEST,
+};
 
 // Doujinshi.info publishes no ratings, so it has no entry here.
 const RATING_COLUMNS = {
   anilist:      { idField: 'anilist_id',      scoreField: 'anilist_score' },
   myanimelist:  { idField: 'mal_id',          scoreField: 'mal_score' },
   mangaupdates: { idField: 'mangaupdates_id', scoreField: 'mangaupdates_score' },
+  mangabaka:    { idField: 'mangabaka_id',    scoreField: 'mangabaka_score' },
 };
 
 const DOUJINSHI_REQUEST_INTERVAL_MS = 500;
@@ -750,6 +827,7 @@ const LINK_FIELDS = {
   anilist:      'anilist_id',
   myanimelist:  'mal_id',
   mangaupdates: 'mangaupdates_id',
+  mangabaka:    'mangabaka_id',
   doujinshi:    'doujinshi_id',
 };
 
@@ -769,6 +847,7 @@ function searchTitles(db, source, titles) {
   if (source === 'anilist')      return fetchBatchFromAniList(titles, getToken(db));
   if (source === 'myanimelist')  return fetchBatchFromMAL(titles, getMalClientId(db));
   if (source === 'mangaupdates') return fetchBatchFromMangaUpdates(titles);
+  if (source === 'mangabaka')    return fetchBatchFromMangaBaka(titles);
   return searchDoujinshiTitles(titles, getDoujinshiToken(db));
 }
 
@@ -784,6 +863,7 @@ async function searchDoujinshiTitles(titles, token) {
 function fetchLinkedRecords(db, source, ids) {
   if (source === 'anilist')     return fetchBatchByAniListIds(ids, getToken(db));
   if (source === 'myanimelist') return fetchBatchByMALIds(ids, getMalClientId(db));
+  if (source === 'mangabaka')   return fetchBatchByMangaBakaIds(ids);
   return fetchBatchByMangaUpdatesIds(ids);
 }
 
@@ -913,7 +993,7 @@ async function runBulkMetadataPull(db, library, source, matched, toSearch, repor
 
 // POST /api/libraries/:id/bulk-metadata — match and rate every manga in a
 // library. Body: { source: 'anilist' | 'myanimelist' | 'mangaupdates' |
-// 'doujinshi' } (defaults to anilist).
+// 'mangabaka' | 'doujinshi' } (defaults to anilist).
 //
 //   • Manga with no link to `source` are searched there by folder name. A match
 //     is linked alongside any existing links and adds its rating to the
@@ -934,7 +1014,7 @@ router.post('/libraries/:id/bulk-metadata', requireAdmin, asyncWrapper(async (re
   }
 
   const allManga = db.prepare(
-    `SELECT id, title, folder_name, anilist_id, mal_id, mangaupdates_id, doujinshi_id
+    `SELECT id, title, folder_name, anilist_id, mal_id, mangaupdates_id, mangabaka_id, doujinshi_id
        FROM manga WHERE library_id = ?`
   ).all(library.id);
   // These overlap: a manga linked elsewhere gets its ratings refreshed and is
@@ -978,6 +1058,7 @@ function buildExportPayload(manga, remote) {
   const anilist_id      = remote?.anilist_id      ?? manga.anilist_id;
   const mal_id          = remote?.mal_id          ?? manga.mal_id;
   const mangaupdates_id = remote?.mangaupdates_id ?? manga.mangaupdates_id;
+  const mangabaka_id    = remote?.mangabaka_id    ?? manga.mangabaka_id;
   const doujinshi_id    = remote?.doujinshi_id    ?? manga.doujinshi_id;
   const metadata_source = remote?.source          ?? manga.metadata_source;
 
@@ -988,6 +1069,7 @@ function buildExportPayload(manga, remote) {
   if (manga.anilist_score      != null) ratings.anilist      = manga.anilist_score;
   if (manga.mal_score          != null) ratings.myanimelist  = manga.mal_score;
   if (manga.mangaupdates_score != null) ratings.mangaupdates = manga.mangaupdates_score;
+  if (manga.mangabaka_score    != null) ratings.mangabaka    = manga.mangabaka_score;
 
   return {
     title,
@@ -1001,6 +1083,7 @@ function buildExportPayload(manga, remote) {
     ...(anilist_id      ? { anilist_id }      : {}),
     ...(mal_id          ? { mal_id }          : {}),
     ...(mangaupdates_id ? { mangaupdates_id } : {}),
+    ...(mangabaka_id    ? { mangabaka_id }    : {}),
     ...(doujinshi_id    ? { doujinshi_id }    : {}),
     metadata_source,
     exported_at: new Date().toISOString(),
@@ -1008,7 +1091,7 @@ function buildExportPayload(manga, remote) {
 }
 
 // Resolve the exportable record for a manga *without ever pinging AniList,
-// MAL, or MangaUpdates*. Order of preference:
+// MAL, MangaUpdates, or MangaBaka*. Order of preference:
 //
 //   1. The local JSON cache file written every time an upstream fetch
 //      succeeded (`data/metadata-cache/<source>/<id>.json`).
@@ -1016,7 +1099,7 @@ function buildExportPayload(manga, remote) {
 //      which uses whatever fields the DB row already has.
 //
 // Sources are checked in display priority (anilist > myanimelist >
-// mangaupdates) so a manga linked to multiple upstreams exports the
+// mangaupdates > mangabaka) so a manga linked to multiple upstreams exports the
 // highest-priority cached record. Doujinshi has no JSON cache; the
 // DB-backed fallback covers it.
 function loadCachedRemoteForExport(manga) {
@@ -1031,6 +1114,10 @@ function loadCachedRemoteForExport(manga) {
   if (manga.mangaupdates_id) {
     const cached = getCachedMetadata('mangaupdates', Number(manga.mangaupdates_id));
     if (cached) return { remote: cached, source: 'mangaupdates' };
+  }
+  if (manga.mangabaka_id) {
+    const cached = getCachedMetadata('mangabaka', Number(manga.mangabaka_id));
+    if (cached) return { remote: cached, source: 'mangabaka' };
   }
   return null;
 }
@@ -1072,7 +1159,7 @@ router.post('/libraries/:id/export-metadata', requireAdmin, asyncWrapper(async (
   let writeErrors            = 0;
 
   for (const manga of allManga) {
-    const hasThirdPartyLink = !!(manga.anilist_id || manga.mal_id || manga.mangaupdates_id || manga.doujinshi_id);
+    const hasThirdPartyLink = !!(manga.anilist_id || manga.mal_id || manga.mangaupdates_id || manga.mangabaka_id || manga.doujinshi_id);
 
     // Skip when there is genuinely nothing external to export — neither a
     // linkage nor third-party-sourced fields in the DB.
@@ -1101,7 +1188,7 @@ router.post('/libraries/:id/export-metadata', requireAdmin, asyncWrapper(async (
         // the DB already holds the previously-pulled record. We still skip
         // when there is genuinely nothing third-party in the DB.
         if (!hasThirdPartyLink &&
-            !['anilist', 'myanimelist', 'mangaupdates', 'doujinshi'].includes(manga.metadata_source)) {
+            !['anilist', 'myanimelist', 'mangaupdates', 'mangabaka', 'doujinshi'].includes(manga.metadata_source)) {
           skipped++;
           continue;
         }
@@ -1132,7 +1219,7 @@ router.post('/libraries/:id/export-metadata', requireAdmin, asyncWrapper(async (
 // POST /api/manga/:id/export-metadata — write metadata.json for a single
 // manga.
 //
-// Body: { source?: 'anilist' | 'myanimelist' | 'doujinshi' }
+// Body: { source?: 'anilist' | 'myanimelist' | 'mangaupdates' | 'mangabaka' | 'doujinshi' }
 //
 // Export NEVER re-pings AniList or MAL. It always reads the previously-pulled
 // record — either from the on-disk JSON cache or from the manga row.
@@ -1158,6 +1245,7 @@ router.post('/manga/:id/export-metadata', asyncWrapper(async (req, res) => {
     anilist:      'anilist_id',
     myanimelist:  'mal_id',
     mangaupdates: 'mangaupdates_id',
+    mangabaka:    'mangabaka_id',
     doujinshi:    'doujinshi_id',
   };
 
@@ -1173,10 +1261,10 @@ router.post('/manga/:id/export-metadata', asyncWrapper(async (req, res) => {
       });
     }
 
-    // 1. Cache file (AniList, MAL, and MangaUpdates have one; doujinshi
-    //    falls through to the DB).
+    // 1. Cache file (every source but doujinshi, which falls through
+    //    to the DB).
     let remote = null;
-    if (source === 'anilist' || source === 'myanimelist' || source === 'mangaupdates') {
+    if (source !== 'doujinshi') {
       const cached = getCachedMetadata(source, Number(linkId));
       if (cached) remote = cached;
     }
@@ -1216,8 +1304,8 @@ router.post('/manga/:id/export-metadata', asyncWrapper(async (req, res) => {
   }
 
   // ── Auto / priority-ordered export (cache → DB; no upstream) ─────────────
-  const hasThirdPartyLink = !!(manga.anilist_id || manga.mal_id || manga.mangaupdates_id || manga.doujinshi_id);
-  const hasThirdPartyFields = ['anilist', 'myanimelist', 'mangaupdates', 'doujinshi'].includes(manga.metadata_source);
+  const hasThirdPartyLink = !!(manga.anilist_id || manga.mal_id || manga.mangaupdates_id || manga.mangabaka_id || manga.doujinshi_id);
+  const hasThirdPartyFields = ['anilist', 'myanimelist', 'mangaupdates', 'mangabaka', 'doujinshi'].includes(manga.metadata_source);
 
   if (!hasThirdPartyLink && !hasThirdPartyFields) {
     return res.status(400).json({ error: 'This manga has no linked metadata to export.' });
@@ -1238,13 +1326,13 @@ router.post('/manga/:id/export-metadata', asyncWrapper(async (req, res) => {
 }));
 
 // POST /api/manga/:id/reset-metadata — break external linkage and clear sourced metadata fields
-// Body: { source?: 'anilist' | 'myanimelist' | 'mangaupdates' | 'doujinshi' }
+// Body: { source?: 'anilist' | 'myanimelist' | 'mangaupdates' | 'mangabaka' | 'doujinshi' }
 //   omitted → full reset: clears all IDs, metadata fields, sets metadata_source to 'none'
 //   given  → break only that source's linkage:
 //            - always NULLs the corresponding *_id (and source cover column, if any)
 //            - when metadata_source matches source AND another linked source
 //              exists: re-fetches the next-priority remaining source
-//              (anilist > mal > mangaupdates > doujinshi) and switches the
+//              (anilist > mal > mangaupdates > mangabaka > doujinshi) and switches the
 //              displayed title/description/cover/etc. to that source.
 //            - when metadata_source matches source AND no other linkage
 //              exists: clears displayed fields and sets metadata_source to
@@ -1262,6 +1350,7 @@ router.post('/manga/:id/reset-metadata', asyncWrapper(async (req, res) => {
     anilist:      { idField: 'anilist_id',      coverField: 'anilist_cover',      scoreField: 'anilist_score'      },
     myanimelist:  { idField: 'mal_id',          coverField: 'mal_cover',          scoreField: 'mal_score'          },
     mangaupdates: { idField: 'mangaupdates_id', coverField: 'mangaupdates_cover', scoreField: 'mangaupdates_score' },
+    mangabaka:    { idField: 'mangabaka_id',    coverField: 'mangabaka_cover',    scoreField: 'mangabaka_score'    },
     doujinshi:    { idField: 'doujinshi_id',    coverField: 'doujinshi_cover',    scoreField: null                 },
   };
 
@@ -1324,10 +1413,12 @@ router.post('/manga/:id/reset-metadata', asyncWrapper(async (req, res) => {
         anilist_id                     = NULL,
         mal_id                         = NULL,
         mangaupdates_id                = NULL,
+        mangabaka_id                   = NULL,
         doujinshi_id                   = NULL,
         anilist_cover                  = NULL,
         mal_cover                      = NULL,
         mangaupdates_cover             = NULL,
+        mangabaka_cover                = NULL,
         doujinshi_cover                = NULL,
         metadata_source                = 'none',
         description                    = NULL,
@@ -1338,6 +1429,7 @@ router.post('/manga/:id/reset-metadata', asyncWrapper(async (req, res) => {
         anilist_score                  = NULL,
         mal_score                      = NULL,
         mangaupdates_score             = NULL,
+        mangabaka_score                = NULL,
         local_score                    = NULL,
         author                         = NULL,
         last_metadata_fetch_attempt_at = NULL,
@@ -1367,7 +1459,7 @@ router.post('/manga/:id/reset-metadata', asyncWrapper(async (req, res) => {
 //     uses on first ingest), since titles can have been overwritten by a
 //     third-party fetch.
 //   • Cover: third-party cover-filename pointers (anilist/mal/mangaupdates/
-//     doujinshi) are NULLed and `cover_user_set` is reset, then the active
+//     mangabaka/doujinshi) are NULLed and `cover_user_set` is reset, then the active
 //     thumbnail is rebuilt from `original_cover` (the scanner-generated
 //     first-page thumbnail). When `original_cover` is missing, we
 //     regenerate from the lowest-numbered chapter's first page on the fly.
@@ -1396,7 +1488,7 @@ router.post('/libraries/:id/reset-metadata', requireAdmin, asyncWrapper(async (r
 
   const allManga = db.prepare(
     `SELECT id, path, folder_name, original_cover,
-            anilist_id, mal_id, mangaupdates_id, doujinshi_id
+            anilist_id, mal_id, mangaupdates_id, mangabaka_id, doujinshi_id
        FROM manga WHERE library_id = ?`
   ).all(library.id);
 
@@ -1410,6 +1502,7 @@ router.post('/libraries/:id/reset-metadata', requireAdmin, asyncWrapper(async (r
     { source: 'anilist',      column: 'anilist_id'      },
     { source: 'myanimelist',  column: 'mal_id'          },
     { source: 'mangaupdates', column: 'mangaupdates_id' },
+    { source: 'mangabaka',    column: 'mangabaka_id'    },
     { source: 'doujinshi',    column: 'doujinshi_id'    },
   ];
 
@@ -1428,10 +1521,12 @@ router.post('/libraries/:id/reset-metadata', requireAdmin, asyncWrapper(async (r
       anilist_id                     = NULL,
       mal_id                         = NULL,
       mangaupdates_id                = NULL,
+      mangabaka_id                   = NULL,
       doujinshi_id                   = NULL,
       anilist_cover                  = NULL,
       mal_cover                      = NULL,
       mangaupdates_cover             = NULL,
+      mangabaka_cover                = NULL,
       doujinshi_cover                = NULL,
       cover_user_set                 = 0,
       metadata_source                = 'none',
@@ -1443,6 +1538,7 @@ router.post('/libraries/:id/reset-metadata', requireAdmin, asyncWrapper(async (r
       anilist_score                  = NULL,
       mal_score                      = NULL,
       mangaupdates_score             = NULL,
+      mangabaka_score                = NULL,
       local_score                    = NULL,
       author                         = NULL,
       last_metadata_fetch_attempt_at = NULL,
@@ -1595,7 +1691,7 @@ function chapterLabel(ch) {
 // GET /api/manga/:id/thumbnail-options — list all available thumbnail choices
 router.get('/manga/:id/thumbnail-options', asyncWrapper(async (req, res) => {
   const db = getDb();
-  const manga = db.prepare('SELECT id, anilist_cover, mal_cover, mangaupdates_cover, doujinshi_cover, original_cover, cover_image, cover_user_set FROM manga WHERE id = ?').get(req.params.id);
+  const manga = db.prepare('SELECT id, anilist_cover, mal_cover, mangaupdates_cover, mangabaka_cover, doujinshi_cover, original_cover, cover_image, cover_user_set FROM manga WHERE id = ?').get(req.params.id);
   if (!manga) return res.status(404).json({ error: 'Manga not found' });
 
   // Pull every history row for the manga. Generated chapter covers (deterministic
@@ -1630,6 +1726,7 @@ router.get('/manga/:id/thumbnail-options', asyncWrapper(async (req, res) => {
       anilist_cover:       manga.anilist_cover       || null,
       mal_cover:           manga.mal_cover           || null,
       mangaupdates_cover:  manga.mangaupdates_cover  || null,
+      mangabaka_cover:     manga.mangabaka_cover     || null,
       doujinshi_cover:     manga.doujinshi_cover     || null,
       original_cover:      manga.original_cover      || null,
       cover_user_set:      !!manga.cover_user_set,

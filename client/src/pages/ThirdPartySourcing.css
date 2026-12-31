@@ -267,6 +267,17 @@
   color: var(--text-muted);
 }
 
+.tps-match-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.tps-match-row p {
+  margin: 0;
+}
+
 /* Chapters list */
 
 .tps-chapters-toolbar {

@@ -11,8 +11,8 @@ import './ThirdPartySourcing.css';
 // Third Party Sourcing — search a third-party source (MangaDex today),
 // pick chapters, and enqueue them as CBZ downloads into either a new series
 // folder in a chosen library or an existing series folder. Linkage to the
-// source is recorded automatically so the future scheduler can re-check the
-// same series for new releases.
+// source is recorded automatically so the scheduler can re-check the same
+// series for new releases; the Match button records it without a download.
 //
 // Live download progress comes from polling /api/sources/downloads every 2s
 // while there's at least one queued or running job. The polling backs off
@@ -119,6 +119,12 @@ function ThirdPartySourcingInner() {
   const [targetMangaId, setTargetMangaId]   = useState('');
   const [matches, setMatches]               = useState([]);
 
+  // Source series already matched to the target manga: { mangaId, links },
+  // or null while loading.
+  const [targetLinks, setTargetLinks] = useState(null);
+  const [matching, setMatching]       = useState(false);
+  const [matchError, setMatchError]   = useState(null);
+
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
   const [submitInfo, setSubmitInfo]   = useState(null);
@@ -164,7 +170,7 @@ function ThirdPartySourcingInner() {
       })
       .then(hits => {
         if (cancelled || !hits) return;
-        setResults(hits);
+        setResults(tagSource(hits, source));
         if (hits.length === 0) setSearchError('No results found.');
       })
       .catch(err => {
@@ -221,7 +227,7 @@ function ThirdPartySourcingInner() {
     setSelected(new Set());
     try {
       const data = await api.searchSource(source, query.trim());
-      setResults(data);
+      setResults(tagSource(data, source));
       if (data.length === 0) setSearchError('No results found.');
     } catch (err) {
       setSearchError(err.message);
@@ -240,6 +246,7 @@ function ThirdPartySourcingInner() {
     setSelected(new Set());
     setSubmitError(null);
     setSubmitInfo(null);
+    setMatchError(null);
 
     // Default the new-series folder name to a sanitised series title.
     setTargetFolderName(cleanFolderSuggestion(series.title));
@@ -248,7 +255,7 @@ function ThirdPartySourcingInner() {
     api.matchExistingManga(series.title).then(setMatches).catch(() => setMatches([]));
 
     try {
-      const list = await api.getSourceChapters(source, series.id, {
+      const list = await api.getSourceChapters(series.source, series.id, {
         mangaId: targetMode === 'existing' && targetMangaId ? targetMangaId : undefined,
       });
       setChapters(list);
@@ -265,11 +272,53 @@ function ThirdPartySourcingInner() {
     if (!activeSeries) return;
     if (targetMode !== 'existing' || !targetMangaId) return;
     let cancelled = false;
-    api.getSourceChapters(source, activeSeries.id, { mangaId: targetMangaId })
+    api.getSourceChapters(activeSeries.source, activeSeries.id, { mangaId: targetMangaId })
       .then(list => { if (!cancelled) setChapters(list); })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [targetMode, targetMangaId, activeSeries, source]);
+  }, [targetMode, targetMangaId, activeSeries]);
+
+  // ── Matching ──────────────────────────────────────────────────────────────
+
+  // Load the target's recorded sources so an existing match shows as such.
+  useEffect(() => {
+    setTargetLinks(null);
+    setMatchError(null);
+    if (targetMode !== 'existing' || !targetMangaId) return;
+    let cancelled = false;
+    api.getMangaSourceUrls(targetMangaId)
+      .catch(() => []) // Matching again is harmless, so still offer the button.
+      .then(links => { if (!cancelled) setTargetLinks({ mangaId: targetMangaId, links }); });
+    return () => { cancelled = true; };
+  }, [targetMode, targetMangaId]);
+
+  const isMatched = !!activeSeries && !!targetLinks && targetLinks.links.some(l =>
+    l.source === activeSeries.source && String(l.source_id) === String(activeSeries.id));
+
+  // Ignored if the user has since picked a different target.
+  function markMatched(mangaId, series) {
+    setTargetLinks(prev => (prev?.mangaId === mangaId
+      ? { mangaId, links: [...prev.links, { source: series.source, source_id: series.id }] }
+      : prev));
+  }
+
+  async function handleMatch() {
+    if (!activeSeries || !targetMangaId || matching) return;
+    setMatching(true);
+    setMatchError(null);
+    try {
+      await api.addMangaSourceUrl(targetMangaId, {
+        source:    activeSeries.source,
+        source_id: activeSeries.id,
+        label:     activeSeries.title,
+      });
+      markMatched(targetMangaId, activeSeries);
+    } catch (err) {
+      setMatchError(err.message);
+    } finally {
+      setMatching(false);
+    }
+  }
 
   // ── Selection helpers ─────────────────────────────────────────────────────
 
@@ -321,7 +370,9 @@ function ThirdPartySourcingInner() {
           ? { mode: 'new',      library_id: parseInt(targetLibraryId, 10), folder_name: targetFolderName.trim() }
           : { mode: 'existing', manga_id:   parseInt(targetMangaId,  10) },
       };
-      const result = await api.enqueueSourceDownload(source, body);
+      const result = await api.enqueueSourceDownload(activeSeries.source, body);
+      // The server records the match as part of queueing.
+      if (targetMode === 'existing') markMatched(targetMangaId, activeSeries);
       setSubmitInfo(`Queued ${result.enqueued} chapter${result.enqueued === 1 ? '' : 's'} → ${result.target_path}`);
       setSelected(new Set());
       refreshJobs();
@@ -582,6 +633,25 @@ function ThirdPartySourcingInner() {
                     </div>
                   </div>
                 )}
+
+                {targetMode === 'existing' && targetMangaId && (
+                  <div className="tps-match-row">
+                    <button
+                      type="button"
+                      className={`btn ${isMatched ? 'btn-ghost' : 'btn-primary'}`}
+                      onClick={handleMatch}
+                      disabled={matching || !targetLinks || isMatched}
+                    >
+                      {matching ? 'Matching…' : isMatched ? '✓ Matched' : 'Match to this series'}
+                    </button>
+                    <p className="tps-field-hint">
+                      {isMatched
+                        ? 'This source is matched to the series in your library.'
+                        : 'Matches this source without downloading anything. Downloading a chapter also creates the match.'}
+                    </p>
+                    {matchError && <p className="tps-error">{matchError}</p>}
+                  </div>
+                )}
               </div>
 
               {/* Chapters list */}
@@ -709,6 +779,13 @@ function ThirdPartySourcingInner() {
       </div>
     </div>
   );
+}
+
+// Remembers which source each result came from. The dropdown can change while
+// results or a series are on screen, and ids only mean something at their own
+// source.
+function tagSource(results, source) {
+  return results.map(r => ({ ...r, source }));
 }
 
 // Cleans a series title for use as a folder name. Strips characters the

@@ -1742,8 +1742,8 @@ function SourceUrlsModal({ manga, onClose }) {
           )}
           {urls && urls.length === 0 && (
             <p className="settings-hint" style={{ margin: '0 0 12px' }}>
-              No URLs recorded yet. Search for this title above and any chapters
-              you download will register the URL here automatically.
+              No URLs recorded yet. Search for this title above, then match a
+              result or download a chapter to record its URL here.
             </p>
           )}
 

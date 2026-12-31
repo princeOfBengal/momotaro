@@ -87,7 +87,7 @@ The sidebar shortcut to this page is rendered by `AppSidebar` directly below the
 
 ### ThirdPartySourcing (`src/pages/ThirdPartySourcing.jsx`)
 
-Page at `/third-party-sourcing`. Implements the four-pane UI for picking a third-party source, searching, picking chapters, and watching the download queue — see [sources.md § UI entry point](./sources.md#ui-entry-point) for the full breakdown. The sidebar shortcut sits below the Art Gallery entry in `AppSidebar`. When opened with `?manga_id=N`, the page reads the query param, pre-fills the search box with the manga's title, locks the target to mode='existing' + that manga, and auto-runs the search — driven from the *Find more sources* button in MangaDetail's *Third Party Sources* modal.
+Page at `/third-party-sourcing`. Implements the four-pane UI for picking a third-party source, searching, picking chapters, and watching the download queue — see [sources.md § UI entry point](./sources.md#ui-entry-point) for the full breakdown. The sidebar shortcut sits below the Art Gallery entry in `AppSidebar`. When opened with `?manga_id=N`, the page reads the query param, pre-fills the search box with the manga's title, locks the target to mode='existing' + that manga, and auto-runs the search — driven from the *Find more sources* button in MangaDetail's *Third Party Sources* modal. When an existing series is the target, a **Match to this series** button records the source linkage without downloading a chapter (see [sources.md § Matching without a download](./sources.md#matching-without-a-download)). Each search result remembers the source it came from, so changing the source dropdown doesn't affect a series that is already open.
 
 ### Library (`src/pages/Library.jsx`)
 
@@ -627,6 +627,7 @@ The service worker uses five named caches with different strategies matched in p
 | `gallery-thumbs` | `/api/pages/:id/thumb` | CacheFirst | 2 000 | 1 year |
 | `thumbnails` | `/thumbnails/*` | CacheFirst | 2 000 | 1 year |
 | `chapter-pages-meta` | `/api/chapters/:id/pages` | CacheFirst | 1 000 | 30 days |
+| *(not cached)* | `/api/manga/:id/source-urls` | NetworkOnly | — | — |
 | `browse-data` | `/api/(library\|libraries\|manga\|chapters\|reading-lists\|stats\|home)` | StaleWhileRevalidate | 100 | 30 days |
 | `api-misc` | `/api/*` (catch-all) | NetworkFirst | 200 | 7 days |
 

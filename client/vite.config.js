@@ -166,6 +166,14 @@ export default defineConfig({
             },
           },
 
+          // ── 3b. Recorded source URLs — NetworkOnly ────────────────────────────
+          // Re-read right after an edit or a match. Rule 4 would answer with the
+          // list from before it.
+          {
+            urlPattern: /\/api\/manga\/\d+\/source-urls/,
+            handler: 'NetworkOnly',
+          },
+
           // ── 4. Browse & discovery data ────────────────────────────────────────
           // Library listings, manga details, chapter lists, reading lists, stats.
           // These change only on scan or metadata update, so showing cached data

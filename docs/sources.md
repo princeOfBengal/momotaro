@@ -5,8 +5,9 @@ as CBZ archives into the user's library, and records the source linkage so a
 future scheduler can re-check those series for new releases.
 
 Title search, manual chapter selection, and scheduled auto-checks are all
-wired up. Source linkage is recorded automatically on download and can also
-be set manually from the per-manga URL manager. Successful per-manga
+wired up. Source linkage is recorded automatically on download, and can also
+be set without downloading: with the **Match to this series** button on the
+sourcing page, or from the per-manga URL manager. Successful per-manga
 schedules dispatch missing chapters through the same download queue.
 
 **Available source adapters** (registered in [server/src/sources/index.js](../server/src/sources/index.js); enumerated by `GET /api/sources`):
@@ -77,6 +78,8 @@ The page has four panes:
      library titles) so chapters land in the right folder. Chapter rows whose
      number matches a chapter already on disk for the chosen manga are flagged
      `already in library` and uncheckable, preventing duplicate downloads.
+     **Match to this series** records the source linkage without downloading
+     anything (see [Matching without a download](#matching-without-a-download)).
 4. **Downloads queue** — live list of every job (queued / running / done /
    failed / cancelled) with a per-job page-progress counter and a cancel
    button. Polls `/api/sources/downloads` every 2 s while there's active work,
@@ -481,6 +484,17 @@ starts work, so even a cancelled/failed download leaves a record:
 
 Both paths bump `last_used_at` so the future scheduler can sort series by
 recency-of-download when pacing checks.
+
+### Matching without a download
+
+With **Add to an existing series** chosen and a series picked (or locked via
+`?manga_id=N`), the sourcing page shows a **Match to this series** button. It
+calls `POST /api/manga/:id/source-urls` with `{ source, source_id, label }`,
+which writes the same URL row and `<source>_id` column as a download would, but
+queues nothing and leaves `last_used_at` empty. The button reads **✓ Matched**
+when that source series is already recorded for the chosen manga, including
+right after a download is queued. To undo a match, remove its URL in the
+[URL manager](#mangadetail-integration).
 
 ### REST endpoints
 

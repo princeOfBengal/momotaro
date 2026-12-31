@@ -877,8 +877,9 @@ const _rawApi = {
     apiFetch(`/api/manga/${mangaId}/link-source/${source}`, { method: 'DELETE' }),
 
   // Per-manga record of known source URLs. The download flow auto-inserts
-  // these whenever a chapter is queued for the manga, and the user can also
-  // add/edit/remove via the MangaDetail Third Party Sources modal.
+  // these whenever a chapter is queued for the manga, the sourcing page's Match
+  // button adds one without a download, and the user can also add/edit/remove
+  // via the MangaDetail Third Party Sources modal.
   getMangaSourceUrls: (mangaId) =>
     apiFetch(`/api/manga/${mangaId}/source-urls`),
   addMangaSourceUrl: (mangaId, body) =>

@@ -169,6 +169,17 @@ async function main() {
     for (const url of ['/api/library', '/api/home', '/api/gallery/all', '/api/genres', '/api/manga/10/similar']) {
       assert.match((await get(url, { user })).text, /Secret Series|Horror/, `${label}: ${url}`);
     }
+    // Home rows name their library so the client can label them.
+    const home = (await get('/api/home', { user })).data;
+    const ribbons = {
+      continue_reading: home.continue_reading, discover_candidates: home.discover_candidates,
+      recently_added: home.recently_added, recently_updated: home.recently_updated,
+      genres: home.favorite_genres_ribbons.flatMap(g => g.manga),
+    };
+    for (const [ribbon, rows] of Object.entries(ribbons)) {
+      for (const m of rows) assert.equal(m.library_id, m.id / 10, `${label}: ${ribbon} library_id`);
+    }
+    assert.equal(home.recently_added.length, 2, `${label}: recently added`);
     assert.equal((await get('/api/stats', { user })).data.total_manga, 2, `${label}: stats`);
     assert.deepEqual((await get('/api/library/letters', { user })).data.sort(), ['O', 'S'], `${label}: letters`);
     if (user.listId) {

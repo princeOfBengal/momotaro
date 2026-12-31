@@ -75,6 +75,8 @@
   color: var(--text-primary);
 }
 
+/* The library label shares the year's line so labelled cards stay the same
+   height. */
 .manga-card-meta {
   display: flex;
   align-items: center;
@@ -86,22 +88,6 @@
   flex-shrink: 0;
   font-size: 12px;
   color: var(--text-muted);
-}
-
-/* Which library a series comes from. Shares the year's line so labelled cards
-   stay the same height; long names are cut off with an ellipsis. */
-.manga-card-library {
-  min-width: 0;
-  padding: 0 5px;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: var(--bg-card);
-  color: var(--text-secondary);
-  font-size: 10px;
-  line-height: 14px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* Tighter typography on the smallest phones so titles in a ~110px tile stay

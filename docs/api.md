@@ -1133,7 +1133,7 @@ Name checks ignore case on every platform. The archive folder is `metadata/` unl
 {
   "continue_reading": [
     {
-      "id": 5, "title": "...", "cover_url": "/thumbnails/...",
+      "id": 5, "title": "...", "library_id": 1, "cover_url": "/thumbnails/...",
       "current_chapter_id": 42,
       "current_chapter": { "id": 42, "folder_name": "...", "number": 14, "volume": null, "extra_label": null },
       "current_page": 5,
@@ -1143,10 +1143,10 @@ Name checks ignore case on every platform. The archive folder is `metadata/` unl
     }
   ],
   "discover_candidates": [
-    { "id": 10, "title": "...", "cover_url": "...", "score": 8.5, "match_count": 3 }
+    { "id": 10, "title": "...", "library_id": 1, "cover_url": "...", "score": 8.5, "match_count": 3 }
   ],
   "recently_added": [
-    { "id": 22, "title": "...", "cover_url": "...", "score": null, "created_at": 1713900000 }
+    { "id": 22, "title": "...", "library_id": 1, "cover_url": "...", "score": null, "created_at": 1713900000 }
   ],
   "art_gallery": [
     {
@@ -1159,7 +1159,7 @@ Name checks ignore case on every platform. The archive folder is `metadata/` unl
     }
   ],
   "favorite_genres_ribbons": [
-    { "genre": "Action", "manga": [{ "id": 1, "title": "...", "cover_url": "...", "score": 9.4 }] }
+    { "genre": "Action", "manga": [{ "id": 1, "title": "...", "library_id": 1, "cover_url": "...", "score": 9.4 }] }
   ]
 }
 ```

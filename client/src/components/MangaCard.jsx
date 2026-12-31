@@ -1,5 +1,6 @@
 import React from 'react';
 import { api } from '../api/client';
+import LibraryLabel from './LibraryLabel';
 import './MangaCard.css';
 
 // `libraryName` is optional; callers pass it only in views that can mix
@@ -54,11 +55,7 @@ function MangaCardImpl({ manga, libraryName }) {
         {(manga.year || libraryName) && (
           <div className="manga-card-meta">
             {manga.year && <span className="manga-card-year">{manga.year}</span>}
-            {libraryName && (
-              <span className="manga-card-library" title={`Library: ${libraryName}`}>
-                {libraryName}
-              </span>
-            )}
+            <LibraryLabel name={libraryName} />
           </div>
         )}
       </div>

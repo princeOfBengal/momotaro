@@ -10,6 +10,7 @@ import { isTransientError } from '../utils/recovery';
 // MangaCard is also statically imported by Library, so it lives in the main
 // chunk regardless — no benefit to lazy-loading it here.
 import MangaCard from '../components/MangaCard';
+import LibraryLabel from '../components/LibraryLabel';
 import { fmtSpan, withExtraLabel } from '../utils/format';
 import { shuffleWithSeed } from '../utils/shuffle';
 import { reconcileRibbonOrder } from '../utils/ribbonOrder';
@@ -164,7 +165,7 @@ function CoverImg({ src, alt, eager = false }) {
   );
 }
 
-const ContinueReadingTile = memo(function ContinueReadingTile({ manga, eager }) {
+const ContinueReadingTile = memo(function ContinueReadingTile({ manga, eager, libraryName }) {
   const cc = manga.current_chapter;
   const label = cc
     ? (cc.number != null
@@ -185,6 +186,7 @@ const ContinueReadingTile = memo(function ContinueReadingTile({ manga, eager }) 
     >
       <div className="ribbon-tile-cover">
         <CoverImg src={manga.cover_url} alt="" eager={eager} />
+        <LibraryLabel name={libraryName} />
         {pct > 0 && (
           <span
             className="ribbon-tile-progress"
@@ -201,7 +203,7 @@ const ContinueReadingTile = memo(function ContinueReadingTile({ manga, eager }) 
   );
 });
 
-const MangaTile = memo(function MangaTile({ manga, sub, eager }) {
+const MangaTile = memo(function MangaTile({ manga, sub, eager, libraryName }) {
   return (
     <Link
       to={`/manga/${manga.id}`}
@@ -211,6 +213,7 @@ const MangaTile = memo(function MangaTile({ manga, sub, eager }) {
     >
       <div className="ribbon-tile-cover">
         <CoverImg src={manga.cover_url} alt="" eager={eager} />
+        <LibraryLabel name={libraryName} />
         {manga.score != null && (
           <span className="ribbon-tile-score" aria-label={`Score ${manga.score}`}>
             ★ {Number(manga.score).toFixed(1)}
@@ -228,7 +231,7 @@ const MangaTile = memo(function MangaTile({ manga, sub, eager }) {
 // Resume hero — single big card surfaced above all ribbons, pointing the user
 // at the most recently read manga's current chapter and page. Highest-intent
 // action on a return visit; replaces the small first tile of Continue Reading.
-function ResumeHero({ manga }) {
+function ResumeHero({ manga, libraryName }) {
   if (!manga || !manga.current_chapter_id) return null;
   const cc = manga.current_chapter;
   const label = cc?.number != null
@@ -257,6 +260,7 @@ function ResumeHero({ manga }) {
           {label}
           {page > 0 && <> · page {page + 1}</>}
         </p>
+        <LibraryLabel name={libraryName} />
         {pct > 0 && (
           <div className="home-hero-progress" aria-label={`${pct} percent complete`}>
             <span style={{ width: `${pct}%` }} />
@@ -721,7 +725,10 @@ export default function Home() {
             ) : (
               <>
                 {resumeHeroEnabled && (
-                  <ResumeHero manga={data.continue_reading[0]} />
+                  <ResumeHero
+                    manga={data.continue_reading[0]}
+                    libraryName={libraryNames?.get(data.continue_reading[0]?.library_id)}
+                  />
                 )}
 
                 {/* Ribbons render in the order the user picked in Settings.
@@ -736,6 +743,7 @@ export default function Home() {
                             <ContinueReadingTile
                               key={m.id}
                               manga={m}
+                              libraryName={libraryNames?.get(m.library_id)}
                               eager={firstEagerRibbonId === 'continue' && i === 0}
                             />
                           ))}
@@ -752,6 +760,7 @@ export default function Home() {
                             <MangaTile
                               key={m.id}
                               manga={m}
+                              libraryName={libraryNames?.get(m.library_id)}
                               eager={firstEagerRibbonId === 'recent' && i === 0}
                             />
                           ))}
@@ -764,6 +773,7 @@ export default function Home() {
                             <MangaTile
                               key={m.id}
                               manga={m}
+                              libraryName={libraryNames?.get(m.library_id)}
                               eager={firstEagerRibbonId === 'updated' && i === 0}
                             />
                           ))}
@@ -804,6 +814,7 @@ export default function Home() {
                             <MangaTile
                               key={m.id}
                               manga={m}
+                              libraryName={libraryNames?.get(m.library_id)}
                               eager={firstEagerRibbonId === 'discover' && i === 0}
                               sub={m.match_count > 1
                                 ? `${m.match_count} matching genres`
@@ -840,6 +851,7 @@ export default function Home() {
                                 <MangaTile
                                   key={m.id}
                                   manga={m}
+                                  libraryName={libraryNames?.get(m.library_id)}
                                   eager={firstEagerRibbonId === 'genres' && gi === 0 && i === 0}
                                 />
                               ))}

@@ -1632,7 +1632,7 @@ function buildHomePayload(db, userId, p, hidden) {
   // Manga the user has opened, most-recent first. Joined to chapters so the
   // UI can show the label of the current chapter without a follow-up fetch.
   const continueReadingRows = db.prepare(`
-    SELECT m.id, m.title, m.cover_image, m.cover_updated_at,
+    SELECT m.id, m.title, m.library_id, m.cover_image, m.cover_updated_at,
            p.current_chapter_id, p.current_page, p.last_read_at,
            c.number AS cur_number, c.number_end AS cur_number_end,
            c.volume AS cur_volume, c.volume_end AS cur_volume_end,
@@ -1653,6 +1653,7 @@ function buildHomePayload(db, userId, p, hidden) {
   const continue_reading = continueReadingRows.map(r => ({
     id:                r.id,
     title:             r.title,
+    library_id:        r.library_id,
     cover_url:         r.cover_image ? thumbnailUrl(r.cover_image, r.cover_updated_at) : null,
     current_chapter_id: r.current_chapter_id,
     current_chapter: r.current_chapter_id ? {
@@ -1761,7 +1762,7 @@ function buildHomePayload(db, userId, p, hidden) {
     }
 
     discover_candidates = db.prepare(`
-      SELECT m.id, m.title, m.cover_image, m.cover_updated_at, m.score,
+      SELECT m.id, m.title, m.library_id, m.cover_image, m.cover_updated_at, m.score,
              COUNT(DISTINCT g.genre COLLATE NOCASE) AS match_count
       FROM manga m
       JOIN manga_genres g ON g.manga_id = m.id
@@ -1780,6 +1781,7 @@ function buildHomePayload(db, userId, p, hidden) {
     `).all(userId, ...favoriteGenres, ...extraParams, p.limDiscover).map(r => ({
       id:          r.id,
       title:       r.title,
+      library_id:  r.library_id,
       cover_url:   r.cover_image ? thumbnailUrl(r.cover_image, r.cover_updated_at) : null,
       score:       r.score,
       match_count: r.match_count,
@@ -1832,7 +1834,7 @@ function buildHomePayload(db, userId, p, hidden) {
   // ordered by id rather than score — randomisation happens client-side, so
   // the server only needs a deterministic, threshold-filtered candidate set.
   const topByGenreStmt = db.prepare(`
-    SELECT m.id, m.title, m.cover_image, m.cover_updated_at, m.score
+    SELECT m.id, m.title, m.library_id, m.cover_image, m.cover_updated_at, m.score
     FROM manga m
     JOIN manga_genres g ON g.manga_id = m.id
     LEFT JOIN libraries l ON l.id = m.library_id
@@ -1849,6 +1851,7 @@ function buildHomePayload(db, userId, p, hidden) {
     manga: topByGenreStmt.all(genre, p.minScore, p.limRibbon).map(r => ({
       id:        r.id,
       title:     r.title,
+      library_id: r.library_id,
       cover_url: r.cover_image ? thumbnailUrl(r.cover_image, r.cover_updated_at) : null,
       score:     r.score,
     })),
@@ -1860,7 +1863,7 @@ function buildHomePayload(db, userId, p, hidden) {
   // `recentWindowHours = 0` (default) keeps today's unbounded behaviour; a
   // positive value caps the ribbon to "added in the last N hours."
   const recentlyAddedRows = db.prepare(`
-    SELECT m.id, m.title, m.cover_image, m.cover_updated_at, m.score, m.created_at
+    SELECT m.id, m.title, m.library_id, m.cover_image, m.cover_updated_at, m.score, m.created_at
     FROM manga m
     LEFT JOIN libraries l ON l.id = m.library_id
     WHERE ${visible}
@@ -1871,6 +1874,7 @@ function buildHomePayload(db, userId, p, hidden) {
   const recently_added = recentlyAddedRows.map(r => ({
     id:         r.id,
     title:      r.title,
+    library_id: r.library_id,
     cover_url:  r.cover_image ? thumbnailUrl(r.cover_image, r.cover_updated_at) : null,
     score:      r.score,
     created_at: r.created_at,
@@ -1880,7 +1884,7 @@ function buildHomePayload(db, userId, p, hidden) {
   // Series that gained chapters after they were first added — via the Third
   // Party Updater or files dropped into the library.
   const recently_updated = db.prepare(`
-    SELECT m.id, m.title, m.cover_image, m.cover_updated_at, m.score, m.chapters_added_at
+    SELECT m.id, m.title, m.library_id, m.cover_image, m.cover_updated_at, m.score, m.chapters_added_at
     FROM manga m
     LEFT JOIN libraries l ON l.id = m.library_id
     WHERE ${visible}
@@ -1890,6 +1894,7 @@ function buildHomePayload(db, userId, p, hidden) {
   `).all(p.limRecent).map(r => ({
     id:                r.id,
     title:             r.title,
+    library_id:        r.library_id,
     cover_url:         r.cover_image ? thumbnailUrl(r.cover_image, r.cover_updated_at) : null,
     score:             r.score,
     chapters_added_at: r.chapters_added_at,

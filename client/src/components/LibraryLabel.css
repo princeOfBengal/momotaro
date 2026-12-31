@@ -1,0 +1,16 @@
+/* Long names are cut off with an ellipsis. */
+.library-label {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 10px;
+  line-height: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

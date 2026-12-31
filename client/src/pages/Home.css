@@ -113,6 +113,9 @@
   color: var(--text-secondary);
   margin: 0;
 }
+.home-hero-body > .library-label {
+  align-self: flex-start;
+}
 .home-hero-progress {
   height: 4px;
   background: var(--bg-hover);

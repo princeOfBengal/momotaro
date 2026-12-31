@@ -46,6 +46,8 @@ Selecting a library or reading list in the sidebar navigates the user to `/libra
 
 **Resume hero card** — the most-recently-read entry from `continue_reading[0]` is promoted out of the Continue Reading ribbon into a hero card directly under the navbar. The card shows the cover, title, current-chapter label, page number, a progress bar, and two CTAs: *Resume reading* (deep-links into `/read/:chapterId?mangaId=&page=`) and *Open detail*. The remaining `continue_reading` rows still render in the Continue Reading ribbon below. Hidden when no progress row exists.
 
+**Library labels** — the hero card and every manga tile name the library the series comes from, using the same [`LibraryLabel`](../client/src/components/LibraryLabel.jsx) and `useLibraryNames` rules as `MangaCard` (no labels with fewer than two libraries). On tiles the label sits over the cover, because library names load after the ribbons and a label below the title would shift the layout. Art Gallery tiles aren't labelled.
+
 **Ribbons** (in order; empty ribbons are omitted from the render):
 
 1. **Continue Reading** — remaining manga with a `progress` row after the hero card consumes the first entry, newest `last_read_at` first. Each tile shows the cover, title, current-chapter label (an extra shows its tag, e.g. `Chapter 5 · Omake`), and a thin progress bar along the bottom of the cover proportional to `completed_count / total_chapters`.

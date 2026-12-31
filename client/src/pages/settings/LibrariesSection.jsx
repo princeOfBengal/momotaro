@@ -32,6 +32,36 @@ function BulkOptimizeButton({ libraryId, libraryName, disabled }) {
   return button;
 }
 
+const METADATA_SOURCES = [
+  { id: 'anilist',      label: 'AniList' },
+  { id: 'myanimelist',  label: 'MyAnimeList' },
+  { id: 'mangaupdates', label: 'MangaUpdates' },
+  { id: 'mangabaka',    label: 'MangaBaka' },
+  { id: 'doujinshi',    label: 'Doujinshi.info' },
+];
+// Doujinshi.info publishes no ratings, so there is nothing to update from it.
+const RATING_SOURCES = METADATA_SOURCES.filter(s => s.id !== 'doujinshi');
+
+// Button that opens a source dropdown and reports the picked source.
+function SourceMenuButton({ label, title, sources, open, disabled, onToggle, onPick }) {
+  return (
+    <div className="lp-bulk-meta-wrap">
+      <button className="btn btn-ghost btn-sm" onClick={onToggle} disabled={disabled} title={title}>
+        {label}
+      </button>
+      {open && (
+        <div className="lp-bulk-meta-dropdown">
+          {sources.map(source => (
+            <button key={source.id} className="lp-bulk-meta-option" onClick={() => onPick(source)}>
+              {source.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Shared library form ───────────────────────────────────────────────────────
 
 function LibraryForm({ initialName = '', initialPath = '', submitLabel, onSubmit, onCancel, error }) {
@@ -95,9 +125,9 @@ export default function LibrariesSection() {
   const [editId, setEditId] = useState(null);
   const [editError, setEditError] = useState(null);
   const [scanning, setScanning] = useState(null);
-  const [bulkPulling, setBulkPulling] = useState(null);
+  const [bulkStarting, setBulkStarting] = useState(null); // { libId, action: 'pull' | 'update' }
   const [bulkStatus, setBulkStatus] = useState(null); // { libId, message }
-  const [bulkSourceDropdown, setBulkSourceDropdown] = useState(null); // lib.id of open dropdown
+  const [bulkMenu, setBulkMenu] = useState(null); // open source dropdown: { libId, action }
   const [exporting, setExporting] = useState(null); // lib.id being exported
   const [exportStatus, setExportStatus] = useState(null); // { libId, message }
   const [resetting, setResetting] = useState(null); // lib.id being reset
@@ -174,37 +204,37 @@ export default function LibrariesSection() {
     }
   }
 
-  async function handleBulkMetadata(lib, source) {
-    setBulkSourceDropdown(null);
-    setBulkPulling(lib.id);
+  function toggleBulkMenu(lib, action) {
+    setBulkMenu(open =>
+      open?.libId === lib.id && open.action === action ? null : { libId: lib.id, action });
+  }
+
+  async function runBulkMetadata(lib, action, start) {
+    setBulkMenu(null);
+    setBulkStarting({ libId: lib.id, action });
     setBulkStatus(null);
     try {
-      const result = await api.bulkMetadata(lib.id, source);
-      const { to_refresh = 0, to_search = 0, total = 0 } = result;
-      const plural = (n, s, p = s + 's') => `${n} ${n === 1 ? s : p}`;
-      let message;
-      if (total === 0) {
-        message = 'No manga in this library yet — nothing to pull.';
-      } else {
-        const parts = [];
-        if (to_refresh > 0) {
-          parts.push(`updating ratings for ${plural(to_refresh, 'matched title')}`);
-        }
-        if (to_search > 0) {
-          parts.push(`searching for ${plural(to_search, 'title')} not yet linked to this source`);
-        }
-        message =
-          parts.length > 0
-            ? `Started: ${parts.join(' and ')} in the background.`
-            : `Started for ${plural(total, 'title')} in the background.`;
-      }
+      const message = await start();
       setBulkStatus({ libId: lib.id, message });
     } catch (err) {
-      appAlert('Bulk metadata pull failed: ' + err.message);
+      appAlert(`Bulk metadata ${action} failed: ${err.message}`);
     } finally {
-      setBulkPulling(null);
+      setBulkStarting(null);
     }
   }
+
+  const handleBulkPull = (lib, source) => runBulkMetadata(lib, 'pull', async () => {
+    const { to_search = 0, total = 0 } = await api.bulkMetadata(lib.id, source.id);
+    if (total === 0) return 'No manga in this library yet — nothing to pull.';
+    if (to_search === 0) return `Every title is already matched with ${source.label} — nothing to pull.`;
+    return `Started: searching ${source.label} for ${to_search} unmatched ${to_search === 1 ? 'title' : 'titles'} in the background.`;
+  });
+
+  const handleBulkUpdate = (lib, source) => runBulkMetadata(lib, 'update', async () => {
+    const { to_update = 0 } = await api.bulkMetadataUpdate(lib.id, source.id);
+    if (to_update === 0) return `No titles are matched with ${source.label} yet — nothing to update.`;
+    return `Started: updating ${source.label} ratings for ${to_update} matched ${to_update === 1 ? 'title' : 'titles'} in the background.`;
+  });
 
   async function handleConfirmReset() {
     const lib = resetConfirm;
@@ -359,50 +389,24 @@ export default function LibrariesSection() {
                     >
                       {scanning === lib.id ? 'Scanning…' : 'Scan Now'}
                     </button>
-                    <div className="lp-bulk-meta-wrap">
-                      <button
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => setBulkSourceDropdown(bulkSourceDropdown === lib.id ? null : lib.id)}
-                        disabled={bulkPulling === lib.id || scanning === lib.id}
-                        title="Link titles to the chosen source by folder name and update ratings from every linked source"
-                      >
-                        {bulkPulling === lib.id ? 'Pulling…' : 'Bulk Metadata Pull ▾'}
-                      </button>
-                      {bulkSourceDropdown === lib.id && (
-                        <div className="lp-bulk-meta-dropdown">
-                          <button
-                            className="lp-bulk-meta-option"
-                            onClick={() => handleBulkMetadata(lib, 'anilist')}
-                          >
-                            AniList
-                          </button>
-                          <button
-                            className="lp-bulk-meta-option"
-                            onClick={() => handleBulkMetadata(lib, 'myanimelist')}
-                          >
-                            MyAnimeList
-                          </button>
-                          <button
-                            className="lp-bulk-meta-option"
-                            onClick={() => handleBulkMetadata(lib, 'mangaupdates')}
-                          >
-                            MangaUpdates
-                          </button>
-                          <button
-                            className="lp-bulk-meta-option"
-                            onClick={() => handleBulkMetadata(lib, 'mangabaka')}
-                          >
-                            MangaBaka
-                          </button>
-                          <button
-                            className="lp-bulk-meta-option"
-                            onClick={() => handleBulkMetadata(lib, 'doujinshi')}
-                          >
-                            Doujinshi.info
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                    <SourceMenuButton
+                      label={bulkStarting?.libId === lib.id && bulkStarting.action === 'pull' ? 'Pulling…' : 'Bulk Metadata Pull ▾'}
+                      title="Search the chosen source by folder name for titles not yet matched with it"
+                      sources={METADATA_SOURCES}
+                      open={bulkMenu?.libId === lib.id && bulkMenu.action === 'pull'}
+                      disabled={bulkStarting?.libId === lib.id || scanning === lib.id}
+                      onToggle={() => toggleBulkMenu(lib, 'pull')}
+                      onPick={source => handleBulkPull(lib, source)}
+                    />
+                    <SourceMenuButton
+                      label={bulkStarting?.libId === lib.id && bulkStarting.action === 'update' ? 'Updating…' : 'Bulk Metadata Update ▾'}
+                      title="Update the ratings of titles already matched with the chosen source"
+                      sources={RATING_SOURCES}
+                      open={bulkMenu?.libId === lib.id && bulkMenu.action === 'update'}
+                      disabled={bulkStarting?.libId === lib.id || scanning === lib.id}
+                      onToggle={() => toggleBulkMenu(lib, 'update')}
+                      onPick={source => handleBulkUpdate(lib, source)}
+                    />
                     <BulkOptimizeButton libraryId={lib.id} libraryName={lib.name} disabled={scanning === lib.id} />
                     <button
                       className="btn btn-ghost btn-sm"

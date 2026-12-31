@@ -112,4 +112,4 @@ The bulk metadata pull endpoint (`POST /api/libraries/:id/bulk-metadata`) accept
 { "source": "doujinshi" }
 ```
 
-Defaults to `"anilist"` if omitted. Valid values: `"anilist"`, `"myanimelist"`, `"mangaupdates"`, `"mangabaka"`, `"doujinshi"`. The frontend (Settings → Library Management) shows a dropdown when the **Bulk Metadata Pull** button is clicked, letting the user choose between all the sources.
+Defaults to `"anilist"` if omitted. Valid values: `"anilist"`, `"myanimelist"`, `"mangaupdates"`, `"mangabaka"`, `"doujinshi"`. The frontend (Settings → Library Management) shows a dropdown when the **Bulk Metadata Pull** button is clicked, letting the user choose between all the sources. **Bulk Metadata Update** does not offer Doujinshi.info, because it has no ratings.

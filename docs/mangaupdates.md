@@ -126,7 +126,8 @@ Establishing a MangaUpdates linkage on a manga that's already AniList-displayed 
 | `GET /api/mangaupdates/search?q=…&page=…` | Manual search — returns up to 10 normalised results |
 | `POST /api/manga/:id/refresh-mangaupdates-metadata` | Auto-fetch by title, apply the closest match |
 | `POST /api/manga/:id/apply-mangaupdates-metadata` | Apply a specific entry by `mangaupdates_id` (selected via the manual-search modal) |
-| `POST /api/libraries/:id/bulk-metadata` with `source: "mangaupdates"` | Link manga not yet on MangaUpdates by folder name; update ratings from every linked source |
+| `POST /api/libraries/:id/bulk-metadata` with `source: "mangaupdates"` | Link manga not yet on MangaUpdates by folder name |
+| `POST /api/libraries/:id/bulk-metadata-update` with `source: "mangaupdates"` | Update the ratings of manga already on MangaUpdates |
 | `POST /api/manga/:id/reset-metadata` with `source: "mangaupdates"` | Break the MangaUpdates linkage |
 | `POST /api/manga/:id/export-metadata` with `source: "mangaupdates"` | Write `metadata.json` from the cached MangaUpdates record (no upstream ping) |
 

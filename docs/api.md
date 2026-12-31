@@ -848,14 +848,11 @@ The same `applyFallbackMetadata` helper drives the [end-of-scan metadata-priorit
 { "source": "anilist" }
 ```
 
-`source` can be `"anilist"` (default), `"myanimelist"`, `"mangaupdates"`, `"mangabaka"`, or `"doujinshi"`. The endpoint responds immediately; the pull runs as a background task (`bulk-metadata`, visible in `GET /api/admin/tasks/list` with progress and final counters). Only one pull runs per library at a time.
+`source` can be `"anilist"` (default), `"myanimelist"`, `"mangaupdates"`, `"mangabaka"`, or `"doujinshi"`. The endpoint responds immediately; the pull runs as a background task (`bulk-metadata`, visible in `GET /api/admin/tasks/list` with progress and final counters). Only one pull or [update](#bulk-metadata-update) runs per library at a time.
 
-Each pull does two things. A manga linked elsewhere but not to `source` goes through both.
+Only manga with **no link to `source`** are touched, including those linked to other providers. Each is searched on `source` by **folder name** (not the editable title). A match is linked **alongside** any existing links, and its rating joins the average. Metadata and cover follow the priority-aware writer described under [Linkage and display priority](#linkage-and-display-priority): they are displayed only when `source` ranks at or above the current display source.
 
-| Step | Applies to | What happens |
-| --- | --- | --- |
-| **Refresh ratings** | Manga linked to *any* provider (`anilist_id` / `mal_id` / `mangaupdates_id` / `mangabaka_id` / `doujinshi_id`) | The current rating is fetched by ID from **every** rated provider the manga is linked to, whichever `source` was chosen, and the average `score` is recomputed. Nothing else changes. A provider that has no rating (including MangaUpdates' `0` for "no votes") clears its column and is left out of the average. MyAnimeList ratings are skipped when no Client ID is configured; Doujinshi.info has no ratings. |
-| **Search and link** | Manga with no link to `source` | Searched on `source` by **folder name** (not the editable title). A match is linked **alongside** any existing links, and its rating joins the average. Metadata and cover follow the priority-aware writer described under [Linkage and display priority](#linkage-and-display-priority): they are displayed only when `source` ranks at or above the current display source. |
+Manga already linked to `source` are skipped; use [Bulk Metadata Update](#bulk-metadata-update) to refresh their ratings.
 
 Manga that `source` has no match for are searched again on the next pull.
 
@@ -865,7 +862,7 @@ Manga that `source` has no match for are searched again on the next pull.
 2. *Shorten* (`buildSearchQueries`): the full name is tried first, then its first 8 and first 4 words, stopping at the first match. MyAnimeList queries are also capped at 64 characters, cut on a word boundary.
 3. *Verify* (`pickBestMatch`): the closest of the top 10 results is used, comparing against every title the provider lists. A result must be the same title, allowing for spelling, punctuation and articles, or have the folder name as the part before its subtitle (`Frieren` → `Frieren: Beyond Journey's End`). Extra words on either side are tolerated only for titles of five words or more, because in short titles they name a different series (`Gantz 2`). Anything else is left unmatched. Prose novels rank below manga of the same name.
 
-**AniList batching** — ratings are fetched 50 per request via `Page { media(id_in: …) }`, which costs one rate-limit unit. Searches send 10 aliased `Page { media(search: …) }` blocks per request. `Page` is required: a `Media(…)` lookup that finds nothing makes AniList answer 404 and null **every** alias in the request. Each alias costs one rate-limit unit, so batches are spaced by their alias count.
+**AniList batching** — ratings (Bulk Metadata Update) are fetched 50 per request via `Page { media(id_in: …) }`, which costs one rate-limit unit. Searches send 10 aliased `Page { media(search: …) }` blocks per request. `Page` is required: a `Media(…)` lookup that finds nothing makes AniList answer 404 and null **every** alias in the request. Each alias costs one rate-limit unit, so batches are spaced by their alias count.
 
 **Adaptive AniList pacing** — every successful AniList response is read for `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset`. The batch helpers space requests by `recommendedDelayMs()` × rate-limit units used, so:
 
@@ -885,23 +882,50 @@ This adaptive pacing also drives the per-manga `POST /api/libraries/:id/export-m
 **Response shape:**
 ```json
 {
-  "message":    "Bulk metadata pull started",
-  "total":      50,
-  "to_refresh": 38,
-  "to_search":  12,
-  "source":     "anilist"
+  "message":   "Bulk metadata pull started",
+  "total":     50,
+  "to_search": 12,
+  "source":    "anilist"
 }
 ```
 
 - `total` — every manga in the library
-- `to_refresh` — manga linked to any provider, whose ratings will be updated
-- `to_search` — manga not linked to `source`, which will be searched by folder name (can overlap with `to_refresh`)
+- `to_search` — manga not linked to `source`, which will be searched by folder name
 
-Errors: `400` when `source` is `myanimelist` and no Client ID is configured; `409` when a pull is already running for the library. `POST /api/libraries/:id/reset-metadata` also answers `409` while one is running.
+Errors: `400` when `source` is `myanimelist` and no Client ID is configured; `409` when a pull or update is already running for the library. `POST /api/libraries/:id/reset-metadata` also answers `409` while one is running.
 
 **Rate limiting** — AniList request spacing is **adaptive** (see *Adaptive AniList pacing* above). MyAnimeList and MangaUpdates run at ~3 req/sec. MangaBaka allows 30 searches a minute, so matching a library there takes at least 2.1 seconds per title. Doujinshi.info pauses 500 ms between titles.
 
 **Server logs** — each match, miss and error is logged per title, with a final summary line reporting each counter. A failed request is counted as an error, not as "no match".
+
+### Bulk Metadata Update
+
+`POST /api/libraries/:id/bulk-metadata-update` refreshes the ratings of every manga already linked to one provider:
+
+```json
+{ "source": "anilist" }
+```
+
+`source` is required: `"anilist"`, `"myanimelist"`, `"mangaupdates"`, or `"mangabaka"`. Doujinshi.info has no ratings.
+
+The current rating is fetched from `source` **by ID** and the average `score` is recomputed. Nothing else changes: other providers' ratings, the displayed metadata, covers and links are left alone, and manga not linked to `source` are skipped. If the provider no longer has a rating (including MangaUpdates' `0` for "no votes"), its column is cleared and left out of the average.
+
+The endpoint responds immediately and runs under the same `bulk-metadata` background task as the pull, with the same rate limiting.
+
+**Response shape:**
+```json
+{
+  "message":   "Bulk metadata update started",
+  "total":     50,
+  "to_update": 38,
+  "source":    "anilist"
+}
+```
+
+- `total` — every manga in the library
+- `to_update` — manga linked to `source`, whose ratings will be updated
+
+Errors: `400` when `source` is missing, unknown or `doujinshi`, or is `myanimelist` with no Client ID configured; `409` when a pull or update is already running for the library.
 
 ### Export Metadata
 

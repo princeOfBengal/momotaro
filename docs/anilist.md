@@ -24,8 +24,9 @@ or as part of an export. The complete list of triggers:
   (`POST /api/manga/:id/refresh-metadata`, `GET /api/anilist/search`,
   `POST /api/manga/:id/apply-metadata`).
 - The user runs a **bulk metadata pull** for a library
-  (`POST /api/libraries/:id/bulk-metadata` with `source=anilist`). The pull
-  paces itself off the live `X-RateLimit-Limit` header — see below.
+  (`POST /api/libraries/:id/bulk-metadata` with `source=anilist`) or a **bulk
+  metadata update** (`POST /api/libraries/:id/bulk-metadata-update`). Both
+  pace themselves off the live `X-RateLimit-Limit` header — see below.
 - The user **finishes a chapter / volume** while logged in to AniList — the
   progress sync inside `PUT /api/progress/:mangaId` pushes the new highest
   chapter to the user's list.
@@ -94,7 +95,7 @@ Relevant files:
 
 ## Metadata Fetch
 
-Triggered manually by the user — either the "Refresh Metadata" button on a manga's detail page, the "Refresh / Apply" actions in the metadata search modal, or a library-level bulk metadata pull from Settings. The library scanner does **not** call AniList; scans only apply local `metadata.json` sidecars when present.
+Triggered manually by the user — either the "Refresh Metadata" button on a manga's detail page, the "Refresh / Apply" actions in the metadata search modal, or a library-level bulk metadata pull or update from Settings. The library scanner does **not** call AniList; scans only apply local `metadata.json` sidecars when present.
 
 The server searches AniList by the manga's folder name / title, picks the best match, and stores:
 

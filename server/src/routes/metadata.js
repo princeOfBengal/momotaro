@@ -831,10 +831,6 @@ const LINK_FIELDS = {
   doujinshi:    'doujinshi_id',
 };
 
-function hasRatedLink(manga) {
-  return Object.values(RATING_COLUMNS).some(({ idField }) => manga[idField]);
-}
-
 function chunked(items, size) {
   const out = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
@@ -890,57 +886,64 @@ function updateRating(db, mangaId, { idField, scoreField }, linkId, score) {
   return changes > 0;
 }
 
-async function runBulkMetadataPull(db, library, source, matched, toSearch, report) {
-  const tag = `[BulkMetadata][${source}]`;
+/** Refresh the `source` rating of every manga in `linked`. */
+async function runBulkMetadataUpdate(db, library, source, linked, report) {
+  const tag = `[BulkMetadataUpdate][${source}]`;
+  const columns = RATING_COLUMNS[source];
+  const { idField } = columns;
   const counters = {
-    ratings_checked: 0, // provider ratings fetched for matched manga
+    ratings_checked: 0, // ratings fetched
     ratings_updated: 0, // ...of which the value changed
-    applied:         0, // newly linked; now displaying this source
-    linked:          0, // newly linked; a higher-priority source still displayed
-    no_match:        0,
     errors:          0,
   };
 
-  // ── Matched manga: refresh the rating from every provider they link to ────
-  const ratingJobs = [];
-  for (const [ratingSource, columns] of Object.entries(RATING_COLUMNS)) {
-    const linked = matched.filter(m => m[columns.idField]);
-    if (linked.length === 0) continue;
-    if (ratingSource === 'myanimelist' && !getMalClientId(db)) {
-      console.warn(`${tag} Skipping ${linked.length} MyAnimeList rating(s) — no Client ID configured.`);
-      continue;
-    }
-    ratingJobs.push({ ratingSource, columns, linked });
-  }
-
-  const total = toSearch.length + ratingJobs.reduce((n, job) => n + job.linked.length, 0);
   let done = 0;
-  report(done, total);
+  report(done, linked.length);
 
-  for (const { ratingSource, columns, linked } of ratingJobs) {
-    const { idField } = columns;
-    for (const chunk of chunked(linked, RATING_CHUNK_SIZE[ratingSource])) {
-      const records = await lookupChunk(chunk, () =>
-        fetchLinkedRecords(db, ratingSource, chunk.map(m => Number(m[idField]))));
+  for (const chunk of chunked(linked, RATING_CHUNK_SIZE[source])) {
+    const records = await lookupChunk(chunk, () =>
+      fetchLinkedRecords(db, source, chunk.map(m => Number(m[idField]))));
 
-      chunk.forEach((manga, i) => {
-        try {
-          const record = records[i];
-          if (record instanceof Error) throw record;
-          if (!record) throw new Error(`entry ${manga[idField]} no longer exists`);
-          counters.ratings_checked++;
-          if (updateRating(db, manga.id, columns, manga[idField], record.score)) counters.ratings_updated++;
-        } catch (err) {
-          counters.errors++;
-          console.warn(`${tag} ${ratingSource} rating failed for "${manga.title}": ${err.message}`);
-        }
-      });
-      done += chunk.length;
-      report(done, total);
-    }
+    chunk.forEach((manga, i) => {
+      try {
+        const record = records[i];
+        if (record instanceof Error) throw record;
+        if (!record) throw new Error(`entry ${manga[idField]} no longer exists`);
+        counters.ratings_checked++;
+        if (updateRating(db, manga.id, columns, manga[idField], record.score)) counters.ratings_updated++;
+      } catch (err) {
+        counters.errors++;
+        console.warn(`${tag} Rating failed for "${manga.title}": ${err.message}`);
+      }
+    });
+    done += chunk.length;
+    report(done, linked.length);
   }
 
-  // ── Not on the chosen provider yet: search it by folder name and link ─────
+  // Ratings pick the genre covers.
+  genresCache.invalidate();
+
+  console.log(
+    `${tag} Finished for "${library.name}": ` +
+    `${counters.ratings_checked} rating(s) checked (${counters.ratings_updated} changed), ` +
+    `${counters.errors} error(s).`
+  );
+  return counters;
+}
+
+/** Search `source` by folder name for every manga in `toSearch` and link the matches. */
+async function runBulkMetadataPull(db, library, source, toSearch, report) {
+  const tag = `[BulkMetadata][${source}]`;
+  const counters = {
+    applied:  0, // newly linked; now displaying this source
+    linked:   0, // newly linked; a higher-priority source still displayed
+    no_match: 0,
+    errors:   0,
+  };
+
+  let done = 0;
+  report(done, toSearch.length);
+
   const markAttempted = db.prepare(
     'UPDATE manga SET last_metadata_fetch_attempt_at = unixepoch() WHERE id = ?'
   );
@@ -976,7 +979,7 @@ async function runBulkMetadataPull(db, library, source, matched, toSearch, repor
       }
     }
     done += chunk.length;
-    report(done, total);
+    report(done, toSearch.length);
   }
 
   // Newly applied metadata brings new genres, and ratings pick the genre covers.
@@ -984,25 +987,27 @@ async function runBulkMetadataPull(db, library, source, matched, toSearch, repor
 
   console.log(
     `${tag} Finished for "${library.name}": ` +
-    `${counters.ratings_checked} rating(s) checked (${counters.ratings_updated} changed), ` +
     `${counters.applied} linked and displayed, ${counters.linked} linked (display preserved), ` +
     `${counters.no_match} no match, ${counters.errors} error(s).`
   );
   return counters;
 }
 
-// POST /api/libraries/:id/bulk-metadata — match and rate every manga in a
-// library. Body: { source: 'anilist' | 'myanimelist' | 'mangaupdates' |
-// 'mangabaka' | 'doujinshi' } (defaults to anilist).
+// Pulls and updates share one task slot per library, so they never run side by
+// side on the same rows and reset-metadata has a single task to check for.
+const BULK_METADATA_TASK = 'bulk-metadata';
+const BULK_METADATA_BUSY = 'A bulk metadata pull or update is already running for this library.';
+
+// POST /api/libraries/:id/bulk-metadata — match a library against one provider.
+// Body: { source: 'anilist' | 'myanimelist' | 'mangaupdates' | 'mangabaka' |
+// 'doujinshi' } (defaults to anilist).
 //
-//   • Manga with no link to `source` are searched there by folder name. A match
-//     is linked alongside any existing links and adds its rating to the
-//     average; it takes over the displayed fields only when `source` has the
-//     higher display priority (see applyMetadataToDb).
-//   • Links a manga already has only get their ratings refreshed, for every
-//     provider and not just `source`.
+// Only manga with no link to `source` are touched: they are searched there by
+// folder name. A match is linked alongside any existing links and adds its
+// rating to the average; it takes over the displayed fields only when `source`
+// has the higher display priority (see applyMetadataToDb).
 //
-// Responds immediately; the pull runs as a background task, one per library.
+// Responds immediately; the pull runs as a background task.
 router.post('/libraries/:id/bulk-metadata', requireAdmin, asyncWrapper(async (req, res) => {
   const db = getDb();
   const library = db.prepare('SELECT * FROM libraries WHERE id = ?').get(req.params.id);
@@ -1013,30 +1018,69 @@ router.post('/libraries/:id/bulk-metadata', requireAdmin, asyncWrapper(async (re
     return res.status(400).json({ error: 'MyAnimeList Client ID is not configured in Settings.' });
   }
 
+  const linkField = LINK_FIELDS[source];
   const allManga = db.prepare(
-    `SELECT id, title, folder_name, anilist_id, mal_id, mangaupdates_id, mangabaka_id, doujinshi_id
-       FROM manga WHERE library_id = ?`
+    `SELECT id, folder_name, ${linkField} FROM manga WHERE library_id = ?`
   ).all(library.id);
-  // These overlap: a manga linked elsewhere gets its ratings refreshed and is
-  // also searched on `source`.
-  const matched  = allManga.filter(hasRatedLink);
-  const toSearch = allManga.filter(m => !m[LINK_FIELDS[source]]);
+  const toSearch = allManga.filter(m => !m[linkField]);
 
-  const task = taskRegistry.start('bulk-metadata', library.id, (report) =>
-    runBulkMetadataPull(db, library, source, matched, toSearch, report));
-  if (!task.ok) {
-    return res.status(409).json({ error: 'A bulk metadata pull is already running for this library.' });
-  }
+  const task = taskRegistry.start(BULK_METADATA_TASK, library.id, (report) =>
+    runBulkMetadataPull(db, library, source, toSearch, report));
+  if (!task.ok) return res.status(409).json({ error: BULK_METADATA_BUSY });
 
   console.log(
     `[BulkMetadata][${source}] Starting for "${library.name}": ` +
-    `${matched.length} with ratings to refresh, ${toSearch.length} to search by folder name.`
+    `${toSearch.length} of ${allManga.length} to search by folder name.`
   );
   res.json({
-    message:    'Bulk metadata pull started',
-    total:      allManga.length,
-    to_refresh: matched.length,
-    to_search:  toSearch.length,
+    message:   'Bulk metadata pull started',
+    total:     allManga.length,
+    to_search: toSearch.length,
+    source,
+  });
+}));
+
+// POST /api/libraries/:id/bulk-metadata-update — refresh the ratings of every
+// manga already linked to one provider. Body: { source: 'anilist' |
+// 'myanimelist' | 'mangaupdates' | 'mangabaka' }.
+//
+// Fetches by ID, and writes only that provider's rating and the average.
+//
+// Responds immediately; the update runs as a background task.
+router.post('/libraries/:id/bulk-metadata-update', requireAdmin, asyncWrapper(async (req, res) => {
+  const db = getDb();
+  const library = db.prepare('SELECT * FROM libraries WHERE id = ?').get(req.params.id);
+  if (!library) return res.status(404).json({ error: 'Library not found' });
+
+  const source = req.body?.source;
+  if (source === 'doujinshi') {
+    return res.status(400).json({ error: 'Doujinshi.info does not provide ratings.' });
+  }
+  if (!Object.hasOwn(RATING_COLUMNS, source ?? '')) {
+    return res.status(400).json({ error: `source must be one of: ${Object.keys(RATING_COLUMNS).join(', ')}` });
+  }
+  if (source === 'myanimelist' && !getMalClientId(db)) {
+    return res.status(400).json({ error: 'MyAnimeList Client ID is not configured in Settings.' });
+  }
+
+  const { idField } = RATING_COLUMNS[source];
+  const allManga = db.prepare(
+    `SELECT id, title, ${idField} FROM manga WHERE library_id = ?`
+  ).all(library.id);
+  const linked = allManga.filter(m => m[idField]);
+
+  const task = taskRegistry.start(BULK_METADATA_TASK, library.id, (report) =>
+    runBulkMetadataUpdate(db, library, source, linked, report));
+  if (!task.ok) return res.status(409).json({ error: BULK_METADATA_BUSY });
+
+  console.log(
+    `[BulkMetadataUpdate][${source}] Starting for "${library.name}": ` +
+    `${linked.length} of ${allManga.length} with a rating to refresh.`
+  );
+  res.json({
+    message:   'Bulk metadata update started',
+    total:     allManga.length,
+    to_update: linked.length,
     source,
   });
 }));
@@ -1481,9 +1525,9 @@ router.post('/libraries/:id/reset-metadata', requireAdmin, asyncWrapper(async (r
   const db = getDb();
   const library = db.prepare('SELECT * FROM libraries WHERE id = ?').get(req.params.id);
   if (!library) return res.status(404).json({ error: 'Library not found' });
-  if (taskRegistry.get('bulk-metadata', library.id)?.status === 'running') {
-    // The pull would re-link titles as fast as they are reset.
-    return res.status(409).json({ error: 'A bulk metadata pull is running for this library. Try again when it finishes.' });
+  if (taskRegistry.get(BULK_METADATA_TASK, library.id)?.status === 'running') {
+    // A pull would re-link titles as fast as they are reset.
+    return res.status(409).json({ error: 'A bulk metadata pull or update is running for this library. Try again when it finishes.' });
   }
 
   const allManga = db.prepare(

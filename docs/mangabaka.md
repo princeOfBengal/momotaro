@@ -88,7 +88,8 @@ Every fetched record, including search results, is written to `{DATA_PATH}/metad
 | `GET /api/mangabaka/search?q=…&page=…` | Manual search, up to 10 results |
 | `POST /api/manga/:id/refresh-mangabaka-metadata` | Auto-fetch by title, apply the closest match |
 | `POST /api/manga/:id/apply-mangabaka-metadata` | Apply a specific entry by `mangabaka_id` |
-| `POST /api/libraries/:id/bulk-metadata` with `source: "mangabaka"` | Match a library by folder name |
+| `POST /api/libraries/:id/bulk-metadata` with `source: "mangabaka"` | Match manga not yet on MangaBaka by folder name |
+| `POST /api/libraries/:id/bulk-metadata-update` with `source: "mangabaka"` | Update the ratings of manga already on MangaBaka |
 | `POST /api/manga/:id/reset-metadata` with `source: "mangabaka"` | Break the MangaBaka link |
 | `POST /api/manga/:id/export-metadata` with `source: "mangabaka"` | Write `metadata.json` from the cached record |
 

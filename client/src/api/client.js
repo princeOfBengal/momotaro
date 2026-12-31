@@ -595,6 +595,11 @@ const _rawApi = {
       method: 'POST',
       body: JSON.stringify({ source }),
     }),
+  bulkMetadataUpdate: (libraryId, source) =>
+    apiFetch(`/api/libraries/${libraryId}/bulk-metadata-update`, {
+      method: 'POST',
+      body: JSON.stringify({ source }),
+    }),
   bulkOptimize: (libraryId) =>
     apiFetch(`/api/libraries/${libraryId}/bulk-optimize`, { method: 'POST' }),
   exportMetadata: (libraryId) =>

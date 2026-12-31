@@ -929,6 +929,7 @@ export const offlineApi = {
   resetProgress:          unsupported('resetProgress'),
   refreshMetadata:        unsupported('refreshMetadata'),
   bulkMetadata:           unsupported('bulkMetadata'),
+  bulkMetadataUpdate:     unsupported('bulkMetadataUpdate'),
   exportMetadata:         unsupported('exportMetadata'),
   resetLibraryMetadata:   unsupported('resetLibraryMetadata'),
   searchAnilist:          unsupported('searchAnilist'),

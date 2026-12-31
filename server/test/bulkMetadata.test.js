@@ -1,6 +1,7 @@
 /**
- * Bulk Metadata Pull: manga missing a link to the chosen provider are matched
- * by folder name; existing links only get their ratings refreshed.
+ * Bulk Metadata Pull matches manga missing a link to the chosen provider by
+ * folder name and skips the rest. Bulk Metadata Update refreshes the chosen
+ * provider's rating on manga already linked to it.
  *
  * Provider HTTP is faked at the node-fetch level, so the real clients, title
  * matching and DB writes all run. The AniList fake copies the live API's
@@ -175,24 +176,31 @@ function makeLibrary(rows) {
 const row = id => db.prepare('SELECT * FROM manga WHERE id = ?').get(id);
 
 let base;
-const post = (lib, source) => fetch(`${base}/api/libraries/${lib}/bulk-metadata`, {
+const post = (lib, source, route = 'bulk-metadata') => fetch(`${base}/api/libraries/${lib}/${route}`, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json', 'X-Admin-Token': ADMIN },
   body: JSON.stringify({ source }),
 });
-async function pull(lib, source = 'anilist') {
+async function waitUntil(done, what) {
+  const deadline = Date.now() + 20_000;
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise(r => setTimeout(r, 10));
+  }
+}
+async function run(route, lib, source) {
   for (const k of Object.keys(requests)) requests[k].length = 0;
-  const resp = await post(lib, source);
+  const resp = await post(lib, source, route);
   assert.strictEqual(resp.status, 200);
   const body = await resp.json();
-  let task;
-  do {
-    await new Promise(r => setTimeout(r, 20));
-    task = taskRegistry.get('bulk-metadata', lib);
-  } while (task.status === 'running');
+  await waitUntil(() => taskRegistry.get('bulk-metadata', lib).status !== 'running', `${route} to finish`);
+  const task = taskRegistry.get('bulk-metadata', lib);
   assert.strictEqual(task.status, 'done', task.error);
   return { body, result: task.result };
 }
+const pull = (lib, source = 'anilist') => run('bulk-metadata', lib, source);
+const update = (lib, source = 'anilist') => run('bulk-metadata-update', lib, source);
+const requestCount = () => Object.values(requests).reduce((n, list) => n + list.length, 0);
 
 let count = 0;
 let failed = 0;
@@ -287,48 +295,69 @@ async function test(name, fn) {
     assert.strictEqual(row(ids[0]).anilist_id, 4);
   });
 
-  await test('existing links get ratings only, from every linked provider', async () => {
+  await test('a pull skips manga already linked to the chosen provider', async () => {
+    const { lib, ids } = makeLibrary([
+      { folder: 'Naruto', title: 'Custom', metadata_source: 'anilist',
+        anilist_id: 4, anilist_score: 5, mal_id: 70, mal_score: 5, score: 5 },
+    ]);
+    const before = row(ids[0]);
+    const { body } = await pull(lib);
+    assert.deepStrictEqual([body.total, body.to_search], [1, 0]);
+    assert.strictEqual(requestCount(), 0);
+    assert.deepStrictEqual(row(ids[0]), before);
+  });
+
+  await test('an update refreshes only the chosen provider, and only its rating', async () => {
     setSetting('mal_client_id', 'cid');
     const { lib, ids } = makeLibrary([
       { folder: 'a', title: 'Custom', description: 'mine', metadata_source: 'anilist',
-        anilist_id: 4, anilist_score: 5, mal_id: 70, mangaupdates_id: 80, score: 5 },
+        anilist_id: 4, anilist_score: 5, mal_id: 70, mal_score: 3, mangaupdates_id: 80, score: 4 },
+      { folder: 'Horimiya', title: 'Unlinked', mal_id: 70, mal_score: 3, score: 3 },
     ]);
-    const { body, result } = await pull(lib);
-    assert.deepStrictEqual([body.to_refresh, body.to_search], [1, 0]);
-    assert.strictEqual(result.ratings_updated, 3);
+    const unlinked = row(ids[1]);
+    const { body, result } = await update(lib);
+    assert.deepStrictEqual([body.total, body.to_update], [2, 1]);
+    assert.deepStrictEqual([result.ratings_checked, result.ratings_updated, result.errors], [1, 1, 0]);
+    assert.strictEqual(requestCount(), requests.anilist.length, 'only AniList is asked');
 
     const a = row(ids[0]);
-    assert.deepStrictEqual([a.anilist_score, a.mal_score, a.mangaupdates_score, a.score], [8.2, 9.1, 6.5, 7.9]);
+    assert.deepStrictEqual([a.anilist_score, a.mal_score, a.mangaupdates_score, a.score], [8.2, 3, null, 5.6]);
     assert.deepStrictEqual([a.title, a.description, a.metadata_source], ['Custom', 'mine', 'anilist']);
-    assert.strictEqual(requests.cover.length, 0);
+    assert.deepStrictEqual(row(ids[1]), unlinked, 'not matched by an update');
+
+    await update(lib, 'myanimelist');
+    assert.deepStrictEqual(ids.map(id => row(id).mal_score), [9.1, 9.1]);
+    await update(lib, 'mangaupdates');
+    assert.deepStrictEqual(ids.map(id => row(id).mangaupdates_score), [6.5, null]);
   });
 
   await test('manga linked elsewhere also get linked to the chosen provider', async () => {
     const { lib, ids } = makeLibrary([
       { folder: 'Horimiya', title: 'MAL title', metadata_source: 'myanimelist', mal_id: 70, mal_score: 5 },
-      { folder: 'Naruto', title: 'Mine', metadata_source: 'local', mal_id: 70, local_score: 4 },
-      { folder: 'zzz not a manga', title: 'Kept', metadata_source: 'myanimelist', mal_id: 70 },
+      { folder: 'Naruto', title: 'Mine', metadata_source: 'local', mal_id: 70, mal_score: 9.1, local_score: 4 },
+      { folder: 'zzz not a manga', title: 'Kept', metadata_source: 'myanimelist', mal_id: 70, mal_score: 5 },
     ]);
     const { body, result } = await pull(lib);
-    assert.deepStrictEqual([body.to_refresh, body.to_search], [3, 3]);
+    assert.strictEqual(body.to_search, 3);
+    assert.strictEqual(requests.mal.length, 0, 'existing ratings are not refreshed');
     assert.deepStrictEqual([result.applied, result.linked, result.no_match, result.errors], [1, 1, 1, 0]);
 
     // AniList outranks MAL, so it is displayed; both links and ratings stay.
     const a = row(ids[0]);
     assert.deepStrictEqual([a.mal_id, a.anilist_id, a.metadata_source], [70, 4, 'anilist']);
-    assert.deepStrictEqual([a.mal_score, a.anilist_score, a.score], [9.1, 8.2, 8.6]);
+    assert.deepStrictEqual([a.mal_score, a.anilist_score, a.score], [5, 8.2, 6.6]);
     // Local metadata outranks AniList: linked and rated, display untouched.
     const b = row(ids[1]);
     assert.deepStrictEqual([b.mal_id, b.anilist_id, b.metadata_source, b.title], [70, 5, 'local', 'Mine']);
     assert.deepStrictEqual([b.mal_score, b.anilist_score, b.score], [9.1, 7.9, 7]);
     // No match on AniList: the MAL link keeps working.
     const c = row(ids[2]);
-    assert.deepStrictEqual([c.mal_id, c.anilist_id, c.mal_score, c.title], [70, null, 9.1, 'Kept']);
+    assert.deepStrictEqual([c.mal_id, c.anilist_id, c.mal_score, c.title], [70, null, 5, 'Kept']);
   });
 
   await test('a lower-priority provider adds its rating without taking over the display', async () => {
     const { lib, ids } = makeLibrary([
-      { folder: 'MU title', title: 'Mine', metadata_source: 'anilist', anilist_id: 4 },
+      { folder: 'MU title', title: 'Mine', metadata_source: 'anilist', anilist_id: 4, anilist_score: 8.2 },
     ]);
     const { result } = await pull(lib, 'mangaupdates');
     assert.strictEqual(result.linked, 1);
@@ -339,7 +368,7 @@ async function test(name, fn) {
 
   await test('MangaBaka ranks below MangaUpdates and above Doujinshi.info', async () => {
     const { lib, ids } = makeLibrary([
-      { folder: 'MB title', title: 'Mine', metadata_source: 'mangaupdates', mangaupdates_id: 80 },
+      { folder: 'MB title', title: 'Mine', metadata_source: 'mangaupdates', mangaupdates_id: 80, mangaupdates_score: 6.5 },
       { folder: 'MB title (Digital)', title: 'Theirs', metadata_source: 'doujinshi', doujinshi_id: 'slug' },
     ]);
     const { result } = await pull(lib, 'mangabaka');
@@ -377,7 +406,7 @@ async function test(name, fn) {
       { folder: 'gone', anilist_id: 4, mangabaka_id: 999, mangabaka_score: 5 },
     ]);
     mbRateLimited = 1;
-    const { result } = await pull(lib);
+    const { result } = await update(lib, 'mangabaka');
     assert.strictEqual(result.errors, 1);
     assert.deepStrictEqual(ids.map(id => row(id).mangabaka_score), [7.4, 7.4, null, 5]);
     assert.strictEqual(requests.mb.filter(u => u.includes('/series/batch')).length, 2, 'one batch, retried once');
@@ -393,22 +422,22 @@ async function test(name, fn) {
 
   await test('an unrated MangaUpdates series does not drag the average down', async () => {
     const { lib, ids } = makeLibrary([
-      { folder: 'x', anilist_id: 4, mangaupdates_id: 80, mangaupdates_score: 0, score: 4 },
+      { folder: 'x', anilist_id: 4, anilist_score: 8.2, mangaupdates_id: 80, mangaupdates_score: 0, score: 4.1 },
     ]);
     muRating = 0;
-    await pull(lib);
+    await update(lib, 'mangaupdates');
     muRating = 6.5;
     const r = row(ids[0]);
     assert.deepStrictEqual([r.mangaupdates_score, r.score], [null, 8.2]);
   });
 
-  await test('a link broken mid-pull does not get its rating back, and reset is refused', async () => {
+  await test('a link broken mid-update does not get its rating back, and reset is refused', async () => {
     const { lib, ids } = makeLibrary([{ folder: 'x', anilist_id: 4, mangaupdates_id: 80 }]);
     let release;
     muGate = new Promise(r => { release = r; });
     requests.mu.length = 0;
-    const running = pull(lib);
-    while (requests.mu.length === 0) await new Promise(r => setTimeout(r, 10));
+    const running = update(lib, 'mangaupdates');
+    await waitUntil(() => requests.mu.length > 0, 'the MangaUpdates request');
 
     const reset = await fetch(`${base}/api/libraries/${lib}/reset-metadata`, {
       method: 'POST', headers: { 'X-Admin-Token': ADMIN },
@@ -426,7 +455,7 @@ async function test(name, fn) {
       { folder: 'gone', anilist_id: 999, anilist_score: 6, score: 6 },
       { folder: 'there', anilist_id: 5 },
     ]);
-    const { result } = await pull(lib);
+    const { result } = await update(lib);
     assert.deepStrictEqual([result.errors, result.ratings_updated], [1, 1]);
     assert.strictEqual(row(ids[0]).anilist_score, 6);
     assert.strictEqual(row(ids[1]).anilist_score, 7.9);
@@ -493,8 +522,16 @@ async function test(name, fn) {
     setSetting('mal_client_id', '');
     const { lib } = makeLibrary([{ folder: 'Horimiya' }]);
     assert.strictEqual((await post(lib, 'myanimelist')).status, 400);
-    const [first, second] = await Promise.all([post(lib, 'anilist'), post(lib, 'anilist')]);
+    assert.strictEqual((await post(lib, 'myanimelist', 'bulk-metadata-update')).status, 400);
+    const [first, second] = await Promise.all([post(lib, 'anilist'), post(lib, 'anilist', 'bulk-metadata-update')]);
     assert.deepStrictEqual([first.status, second.status].sort(), [200, 409]);
+  });
+
+  await test('an update needs a provider that has ratings', async () => {
+    const { lib } = makeLibrary([{ folder: 'x', doujinshi_id: 'slug' }]);
+    for (const source of ['doujinshi', 'nope', undefined]) {
+      assert.strictEqual((await post(lib, source, 'bulk-metadata-update')).status, 400, String(source));
+    }
   });
 
   console.log(`\n${count - failed} / ${count} passing`);

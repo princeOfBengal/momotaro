@@ -2,7 +2,8 @@ import React from 'react';
 import { api } from '../api/client';
 import './MangaCard.css';
 
-// `libraryName` is optional; callers pass it only in the All Libraries scope.
+// `libraryName` is optional; callers pass it only in views that can mix
+// libraries (All Libraries, reading lists).
 function MangaCardImpl({ manga, libraryName }) {
   const coverUrl = manga.cover_url || api.thumbnailUrl(manga.cover_image);
 

@@ -144,9 +144,10 @@ export default function Library() {
   const [readingLists, setReadingLists] = useState([]);
   const [activeList, setActiveList] = useState(location.state?.list ?? null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  // Cards are labelled with their library only while viewing All Libraries.
+  // Cards are labelled with their library in every view that can mix libraries:
+  // All Libraries and reading lists, but not a single library.
   const allLibraryNames = useLibraryNames(libraries);
-  const cardLibraryNames = activeLibrary === null && activeList === null ? allLibraryNames : null;
+  const cardLibraryNames = activeLibrary === null ? allLibraryNames : null;
 
   // Pagination state for the BROWSE grid.
   const [nextCursor, setNextCursor] = useState(null);

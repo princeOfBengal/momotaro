@@ -320,7 +320,7 @@ The grid tile rendered by Library and by Home's search-results view. Reads only 
 - Cover image (thumbnail URL) with a colour-coded **status badge** (top-left, hidden when `status` is missing or `UNKNOWN`) and an AniList/MAL **score badge** (bottom-right, ★ + 1-decimal, hidden when `score` is null)
 - Title (clamped to 2 lines)
 - Year (when present)
-- **Library label** beside the year, shown only when `libraryName` is passed. Library passes it when neither a library nor a reading list is selected, and Home passes it for its search results. The `useLibraryNames` hook maps each row's `library_id` to a name and returns null with fewer than two libraries, so single-library setups show no label. Offline sessions have no library list and show no label either.
+- **Library label** beside the year, shown only when `libraryName` is passed. Library passes it for All Libraries and for reading lists (which can mix libraries) but not when a single library is selected, and Home passes it for its search results. The `useLibraryNames` hook maps each row's `library_id` to a name and returns null with fewer than two libraries, so single-library setups show no label. Offline sessions have no library list and show no label either.
 
 **Performance hints** — the cover `<img>` carries `width={300}` / `height={450}` (matching the 2:3 aspect of generated thumbnails), `loading="lazy"`, `decoding="async"`, and `draggable={false}`. The width/height attributes are a layout hint only — CSS `width: 100%; height: 100%; object-fit: cover` still drives painted size. Together with `content-visibility: auto` on `.manga-card` (see *Library Loading & error UX* above), this keeps long grids cheap to scroll and eliminates layout shift as covers stream in.
 

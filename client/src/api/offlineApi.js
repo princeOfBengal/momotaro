@@ -14,7 +14,6 @@ import {
   listOfflineChaptersForManga,
   getOfflinePagesByChapter,
   getOfflinePageByPageId,
-  enqueueProgressWrite,
   putOfflineManga,
   putOfflineChapter,
   putOfflinePages,
@@ -186,7 +185,7 @@ const WINDOW_LOOKBACK = 2;
 const WINDOW_AHEAD     = 8;
 
 // De-dupe the concurrent filesystem scan that a single chapter-open triggers.
-// On a cold IDB the Reader fires `getManga` + `getChapters` (manga effect) and
+// On a cold IDB the Reader fires `getManga` (manga effect) and
 // `getChapter` + `getPages` (load effect) at essentially the same tick — each
 // previously walked disk independently. Memoising the *in-flight* scan promise
 // per manga collapses that burst into one `scanMangaFromDisk`. The entry is
@@ -809,28 +808,6 @@ function pageImageUrl(pageId) {
   return _pageIdToLocalUrl.get(Number(pageId)) || '';
 }
 
-// Reading progress writes accumulate in the outbox and flush on reconnect.
-async function updateProgress(mangaId, body) {
-  await enqueueProgressWrite({
-    manga_id:    mangaId,
-    chapter_id:  body.current_chapter_id ?? body.chapter_id ?? 0,
-    page:        body.current_page ?? null,
-    completed:   body.completed_chapter_ids || null,
-    payload:     body,
-  });
-  return { ok: true, offline: true };
-}
-
-async function markChapterRead(mangaId, chapterId, completed) {
-  await enqueueProgressWrite({
-    manga_id:   mangaId,
-    chapter_id: chapterId,
-    completed:  completed ? [chapterId] : [],
-    payload:    { chapterId, completed },
-  });
-  return { ok: true, offline: true };
-}
-
 // `getProgress` falls back to whatever is buffered in localStorage by the
 // existing `readingProgress.js` helper plus any outbox entry. To keep the
 // scope of P1 small, we just return an empty progress shape — the Reader
@@ -915,8 +892,6 @@ export const offlineApi = {
   getGallery:           async () => [],
 
   // Write paths that buffer locally + flush on reconnect.
-  updateProgress,
-  markChapterRead,
 
   // Helpers used by Reader / thumbnails.
   pageImageUrl,

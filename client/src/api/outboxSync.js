@@ -1,29 +1,46 @@
-// Flushes the progress outbox (offline `markChapterRead` / `updateProgress`
-// calls) up to the server when connectivity returns. Designed to be safe
+// Queues `markChapterRead` / `updateProgress` calls that can't reach the server
+// in the progress outbox, and flushes it up to the server when connectivity
+// returns, or every RETRY_MS while the app believes it is online. Designed to be safe
 // to call concurrently — a second `flushOutbox()` while one is already in
 // flight returns the in-flight promise instead of starting a parallel
 // drain.
 //
 // Strategy:
-//   1. Read every row in `progress_outbox` (chapter_id keyed; latest write
-//      per chapter is the only one that matters — older writes were already
-//      collapsed at enqueue time).
-//   2. For each row, replay against the corresponding server endpoint:
-//        - `payload.chapterId` + `payload.completed` → markChapterRead
-//        - anything else                              → updateProgress
+//   1. Read every row in `progress_outbox`, oldest first so the chapter read
+//      last ends up as the reading position (one row per chapter — writes for
+//      the same chapter were already merged at enqueue time).
+//   2. For each row, replay against the corresponding server endpoints, see
+//      utils/progressOutbox.js.
 //   3. On success, delete the outbox row.
 //   4. On failure, leave the row in place so the next flush retries it.
 //
 // We deliberately don't batch multiple rows into a single request: the
 // server endpoints are per-manga/per-chapter writes, so the "batch" is
-// just an in-process for-loop. Each row is independent so a single
-// chapter failing doesn't block the rest.
+// just an in-process for-loop. Each row is independent so the server
+// refusing a single chapter doesn't block the rest. If the server can't be
+// reached at all, the rest waits too, which keeps the order.
 
-import { listOutboxForUser, clearOutboxEntry, getActiveUserIdSync } from './offlineDb.js';
-import { rawApi } from './client.js';
+import { enqueueProgressWrite, listOutboxForUser, clearOutboxEntry, getActiveUserIdSync } from './offlineDb.js';
+import { rawApi, isOfflineNow, setProgressWaiting } from './client.js';
+import { isTransientError } from '../utils/recovery.js';
+import { replayProgressWrite } from '../utils/progressOutbox.js';
+
+const RETRY_MS = 15_000;
 
 let _flushPromise = null;
 let _lastFlushAt  = 0;
+let _retryTimer   = null;
+
+/** Store a progress change (see utils/progressOutbox.js) and send it once possible. */
+export async function queueProgressWrite(mangaId, payload) {
+  await enqueueProgressWrite({ manga_id: mangaId, chapter_id: payload.chapterId, payload });
+  setProgressWaiting(true);
+  if (isOfflineNow()) return; // flushed on reconnect, see DownloaderBootstrap
+  // A flush already under way may have listed the rows before this one.
+  Promise.resolve(_flushPromise)
+    .then(() => flushOutbox({ minIntervalMs: 0 }))
+    .catch(() => { /* the row stays for the next flush */ });
+}
 
 export async function flushOutbox({ minIntervalMs = 5_000 } = {}) {
   // Coalesce: if a flush is in-flight, return it. The in-flight promise is
@@ -70,15 +87,11 @@ async function doFlush() {
   let drained = 0;
   let failed  = 0;
   let dropped = 0;
+  let unreachable = false;
 
   for (const row of rows) {
     try {
-      const payload = row.payload || {};
-      if ('chapterId' in payload && 'completed' in payload) {
-        await rawApi.markChapterRead(row.manga_id, payload.chapterId, payload.completed);
-      } else {
-        await rawApi.updateProgress(row.manga_id, payload);
-      }
+      await replayProgressWrite(rawApi, row.manga_id, row.payload || {});
       await clearOutboxEntry(row);
       drained++;
     } catch (err) {
@@ -97,8 +110,16 @@ async function doFlush() {
         dropped++;
       } else {
         failed++;
+        if (isTransientError(err)) { unreachable = true; break; }
       }
     }
+  }
+  setProgressWaiting(unreachable);
+  clearTimeout(_retryTimer);
+  if (unreachable) {
+    _retryTimer = setTimeout(() => {
+      if (!isOfflineNow()) flushOutbox({ minIntervalMs: 0 }).catch(() => {});
+    }, RETRY_MS);
   }
   return { drained, failed, dropped };
 }

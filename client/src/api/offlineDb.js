@@ -15,6 +15,7 @@
 import { openDB } from 'idb';
 import { countEntries } from '../utils/format.js';
 import { isHiddenSeries } from './hiddenLibraries.js';
+import { mergeProgressWrite } from '../utils/progressOutbox.js';
 
 export const DB_NAME = 'momotaro-offline';
 export const DB_VERSION = 2;
@@ -199,13 +200,13 @@ export async function deleteOfflineManga(id) {
     .map(c => Number(c.id));
 
   const tx = db.transaction(
-    [STORES.MANGA, STORES.CHAPTERS, STORES.PAGES, STORES.JOBS, STORES.OUTBOX],
+    [STORES.MANGA, STORES.CHAPTERS, STORES.PAGES, STORES.JOBS],
     'readwrite',
   );
   await tx.objectStore(STORES.MANGA).delete(Number(id));
   await deleteIndex(tx.objectStore(STORES.CHAPTERS), 'by_manga', IDBKeyRange.only(Number(id)));
   await deleteIndex(tx.objectStore(STORES.JOBS),     'by_manga', IDBKeyRange.only(Number(id)));
-  await deleteIndex(tx.objectStore(STORES.OUTBOX),   'by_manga', IDBKeyRange.only(Number(id)));
+  // Progress still waiting in the outbox stays: it was read, downloaded or not.
 
   // Pages are keyed by [chapter_id, page_index] and only have a chapter
   // index. Loop the captured chapter ids and drop each chapter's pages
@@ -370,19 +371,25 @@ export async function clearAllJobs() {
 
 // ── Outbox (progress sync) ───────────────────────────────────────────────────
 
+// Joins the write already waiting for the same chapter, if there is one.
 export async function enqueueProgressWrite(entry) {
   const db = await getOfflineDb();
   // Stamp the active user id so the row replays against the correct account
   // when connectivity returns (and so two users on the same device don't
   // collapse onto each other's pending write for the same chapter).
   const userId = entry.user_id != null ? Number(entry.user_id) : getActiveUserIdSync();
-  await db.put(STORES.OUTBOX, {
+  const chapterId = Number(entry.chapter_id);
+  const tx = db.transaction(STORES.OUTBOX, 'readwrite');
+  const waiting = await tx.store.get([userId, chapterId]);
+  tx.store.put({
     ...entry,
+    payload:    mergeProgressWrite(waiting?.payload, entry.payload),
     user_id:    userId,
-    chapter_id: Number(entry.chapter_id),
+    chapter_id: chapterId,
     manga_id:   Number(entry.manga_id),
     updated_at: Date.now(),
   });
+  await tx.done;
 }
 
 /** Every outbox row, across all users on this device. */
@@ -391,16 +398,24 @@ export async function listOutbox() {
   return db.getAll(STORES.OUTBOX);
 }
 
-/** Outbox rows belonging to one user (what the flusher replays). */
+/** Outbox rows belonging to one user, oldest first (what the flusher replays). */
 export async function listOutboxForUser(userId) {
   const db = await getOfflineDb();
-  return db.getAllFromIndex(STORES.OUTBOX, 'by_user', Number(userId));
+  const rows = await db.getAllFromIndex(STORES.OUTBOX, 'by_user', Number(userId));
+  return rows.sort((a, b) => (a.updated_at || 0) - (b.updated_at || 0));
 }
 
-/** Remove one outbox row by its composite key. `row` must carry user_id + chapter_id. */
+/**
+ * Remove one outbox row by its composite key, unless it was written to again
+ * after `row` was read. `row` must carry user_id + chapter_id + updated_at.
+ */
 export async function clearOutboxEntry(row) {
   const db = await getOfflineDb();
-  await db.delete(STORES.OUTBOX, [Number(row.user_id), Number(row.chapter_id)]);
+  const key = [Number(row.user_id), Number(row.chapter_id)];
+  const tx = db.transaction(STORES.OUTBOX, 'readwrite');
+  const current = await tx.store.get(key);
+  if (current && current.updated_at === row.updated_at) tx.store.delete(key);
+  await tx.done;
 }
 
 // ── Meta key/value ───────────────────────────────────────────────────────────

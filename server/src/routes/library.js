@@ -15,7 +15,7 @@ const {
   hiddenLibraryIds, visibleLibrarySql, visibleMangaSql, accessKey,
 } = require('../auth/libraryAccess');
 const cbzCache = require('../scanner/cbzCache');
-const { safeJsonParse, csvEscape, formatUnix, readWeightSql, chapterOrderSql, isVolumeSql, expandChapterRange, computeMissingSequence } = require('../utils');
+const { safeJsonParse, progressPayload, csvEscape, formatUnix, readWeightSql, chapterOrderSql, isVolumeSql, expandChapterRange, computeMissingSequence } = require('../utils');
 
 const router = express.Router();
 
@@ -764,6 +764,38 @@ router.get('/library/letters', asyncWrapper(async (req, res) => {
   res.json(payload);
 }));
 
+// Changes whenever a series' chapter list would look different: chapters added,
+// removed, renamed, replaced or renumbered. An open series page polls it to know
+// when to refetch. Page counts are included because a scan fills them in after
+// adding the chapter, so a page that refetched mid-scan does so again after it.
+function chaptersVersion(db, mangaId) {
+  return sha1Short(JSON.stringify(db.prepare(`
+    SELECT id, page_count, file_mtime, number, number_end, volume, volume_end, extra_label
+    FROM chapters WHERE manga_id = ? ORDER BY id
+  `).raw().all(mangaId)));
+}
+
+// The requesting user's progress. Scoped to them — otherwise multi-user installs
+// would leak whichever account happened to be matched first.
+function userProgress(db, userId, mangaId) {
+  return progressPayload(db.prepare('SELECT * FROM progress WHERE user_id = ? AND manga_id = ?').get(userId, mangaId));
+}
+
+// GET /api/manga/:id/version — the `chapters_version` and `progress.version` a
+// fresh /api/manga/:id would carry
+router.get('/manga/:id/version', asyncWrapper(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const db = getDb();
+  const id = db.prepare('SELECT id FROM manga WHERE id = ?').pluck().get(req.params.id);
+  if (!id) return res.status(404).json({ error: 'Manga not found' });
+  res.json({
+    data: {
+      chapters_version: chaptersVersion(db, id),
+      progress_version: userProgress(db, req.user.id, id)?.version ?? null,
+    },
+  });
+}));
+
 // GET /api/manga/:id
 router.get('/manga/:id', asyncWrapper(async (req, res) => {
   const db = getDb();
@@ -774,20 +806,14 @@ router.get('/manga/:id', asyncWrapper(async (req, res) => {
     `SELECT * FROM chapters WHERE manga_id = ? ORDER BY ${chapterOrderSql()}`
   ).all(manga.id);
 
-  // Scope progress to the requesting user — otherwise multi-user installs
-  // would leak whichever account happened to be matched first.
-  const progress = db.prepare('SELECT * FROM progress WHERE user_id = ? AND manga_id = ?')
-    .get(req.user.id, manga.id);
-
   res.json({
     data: {
       ...manga,
       genres: safeJsonParse(manga.genres, []),
       cover_url: manga.cover_image ? thumbnailUrl(manga.cover_image, manga.cover_updated_at) : null,
       chapters,
-      progress: progress
-        ? { ...progress, completed_chapters: safeJsonParse(progress.completed_chapters, []) }
-        : null,
+      chapters_version: chaptersVersion(db, manga.id),
+      progress: userProgress(db, req.user.id, manga.id),
     },
   });
 }));
@@ -1589,9 +1615,11 @@ function parseHomeParams(query) {
 // warmer always produce a byte-identical key for the same params.
 //
 // `hidden` is the user's hiddenLibraryIds(), so a change of access is a new key.
-function homeCacheKey(userId, p, hidden) {
+// `version` is homeVersion(), so new series and chapters are one too.
+function homeCacheKey(userId, p, hidden, version) {
   return `u:${userId}|` + sha1Short(JSON.stringify({
     hidden,
+    version,
     minScore: p.minScore,
     discoverMinScore: p.discoverMinScore,
     discoverExcludedGenres: p.discoverExcludedGenres,
@@ -1607,6 +1635,26 @@ function homeCacheKey(userId, p, hidden) {
     limRibbon: p.limRibbon,
     limRecent: p.limRecent,
   }));
+}
+
+// Changes whenever the Recently Added or Recently Updated ribbon would look
+// different, whichever way the series or chapters were found (watcher, library
+// scan, download). An open Home page polls it to know when to refetch. Titles
+// and covers are included because a scan fills them in after adding the series.
+// Both queries walk an index and stop at the longest ribbon a client can ask for.
+function homeVersion(db, hidden) {
+  const newest = (columns, where, order) => db.prepare(`
+    SELECT m.id, m.title, m.cover_updated_at${columns}
+    FROM manga m
+    LEFT JOIN libraries l ON l.id = m.library_id
+    WHERE (m.library_id IS NULL OR l.show_in_all = 1)${visibleLibrarySql(hidden)}${where}
+    ORDER BY ${order} DESC, m.id DESC
+    LIMIT ?
+  `).raw().all(HOME_LIMITS.recent.max);
+  return sha1Short(JSON.stringify([
+    newest('', '', 'm.created_at'),
+    newest(', m.chapters_added_at', ' AND m.chapters_added_at IS NOT NULL', 'm.chapters_added_at'),
+  ]));
 }
 
 // ── Home working-set warmer ──────────────────────────────────────────────────
@@ -1625,7 +1673,7 @@ function recordHomeActivity(userId, params) {
 // Build the full Home payload for a user. Pure read side — no req/res, so both
 // the request handler and the warmer call it. All queries are synchronous
 // (better-sqlite3), so this returns the payload directly.
-function buildHomePayload(db, userId, p, hidden) {
+function buildHomePayload(db, userId, p, hidden, version) {
   const visible = `(m.library_id IS NULL OR l.show_in_all = 1)${visibleLibrarySql(hidden)}`;
 
   // ── Continue Reading ─────────────────────────────────────────────────────
@@ -1901,6 +1949,7 @@ function buildHomePayload(db, userId, p, hidden) {
   }));
 
   return {
+    version,
     continue_reading,
     discover_candidates,
     recently_added,
@@ -1946,8 +1995,9 @@ async function warmHome({ maxUsers = 8, windowMs = 7 * 24 * 60 * 60 * 1000 } = {
     const [userId, { params }] = users[i];
     try {
       const hidden = hiddenLibraryIds(db, userId);
-      const payload = buildHomePayload(db, userId, params, hidden);
-      _homeCache.set(homeCacheKey(userId, params, hidden), { payload, ts: Date.now() });
+      const version = homeVersion(db, hidden);
+      const payload = buildHomePayload(db, userId, params, hidden, version);
+      _homeCache.set(homeCacheKey(userId, params, hidden, version), { payload, ts: Date.now() });
       warmed++;
     } catch (err) {
       console.warn(`[Home warm] user ${userId} failed: ${err.message}`);
@@ -1971,8 +2021,9 @@ function warmHomeStartup() {
     recordHomeActivity(1, params);
     const db = getDb();
     const hidden = hiddenLibraryIds(db, 1);
-    const payload = buildHomePayload(db, 1, params, hidden);
-    _homeCache.set(homeCacheKey(1, params, hidden), { payload, ts: Date.now() });
+    const version = homeVersion(db, hidden);
+    const payload = buildHomePayload(db, 1, params, hidden, version);
+    _homeCache.set(homeCacheKey(1, params, hidden, version), { payload, ts: Date.now() });
   } catch (err) {
     console.warn(`[Home warm] startup warm failed: ${err.message}`);
   }
@@ -1993,16 +2044,24 @@ router.get('/home', asyncWrapper(async (req, res) => {
 
   const db = getDb();
   const hidden = hiddenLibraryIds(db, userId);
-  const cacheKey = homeCacheKey(userId, params, hidden);
+  const version = homeVersion(db, hidden);
+  const cacheKey = homeCacheKey(userId, params, hidden, version);
   const cached = _homeCache.get(cacheKey);
   if (cached && (Date.now() - cached.ts) < HOME_TTL_MS) {
     return res.json({ data: cached.payload });
   }
 
-  const payload = buildHomePayload(db, userId, params, hidden);
+  const payload = buildHomePayload(db, userId, params, hidden, version);
   _homeCache.set(cacheKey, { payload, ts: Date.now() });
 
   res.json({ data: payload });
+}));
+
+// GET /api/home/version — the `version` a fresh /api/home would carry
+router.get('/home/version', asyncWrapper(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const db = getDb();
+  res.json({ data: { version: homeVersion(db, hiddenLibraryIds(db, req.user.id)) } });
 }));
 
 

@@ -175,7 +175,7 @@ chapter open used to trigger two whole-library walks — `getChapter` and
 `getManga`/`getChapters` each scanning every series folder. The Reader now
 passes the owning `mangaId` into `getChapter` / `getPages`, so the disk
 lookup is scoped to that one series; and `scanMangaFromDiskMemo` de-dupes
-the concurrent `getManga` + `getChapters` + `getChapter` burst into a
+the concurrent `getManga` + `getChapter` burst into a
 single `scanMangaFromDisk` for the chapter being opened.
 
 ### `DownloadKeepAlive` — foreground service
@@ -276,8 +276,12 @@ The allowlist currently covers:
 'getLibraries', 'getReadingLists', 'getReadingListManga',
 'getGenres', 'getAllGallery',
 'getAnilistStatus', 'getMangaReadingLists', 'getGallery',  // v1.6.1
-'updateProgress', 'markChapterRead',
 ```
+
+`updateProgress` and `markChapterRead` are handled separately: they go to the
+progress outbox when offline, and also when the server turns out to be
+unreachable while the app still believes it is online. Until the outbox has been
+sent, later progress writes join it so that they arrive in order.
 
 Adding a method to this set without also adding a shim in `offlineApi.js`
 is the most common way to break offline mode — the wrapper will route
@@ -298,7 +302,7 @@ render paths pick it up without branching.
 | `offline_chapters` | `id` | `by_manga`, `by_manga_status` | Carries `encrypted`, `chapter_dir_path`, `server_updated_at` for delta detection. |
 | `offline_pages` | `[chapter_id, page_index]` | `by_chapter`, `by_page_id` | Pre-computed `local_path` per page so render is one IDB lookup. |
 | `download_jobs` | autoinc `id` | `by_status`, `by_manga`, `by_chapter`, `by_created_at` | FIFO queue with `'queued' / 'running' / 'done' / 'failed' / 'cancelled'`. |
-| `progress_outbox` | `chapter_id` | `by_manga` | Buffered `updateProgress`/`markChapterRead` writes. Latest-per-chapter collapse. |
+| `progress_outbox` | `[user_id, chapter_id]` | `by_user`, `by_manga` | Buffered `updateProgress`/`markChapterRead` writes, one row per chapter. A later write is merged into the waiting one, so reopening a finished chapter keeps it finished ([progressOutbox.js](../client/src/utils/progressOutbox.js)). Replayed oldest first, so the chapter read last becomes the reading position. Deleting a downloaded series leaves its rows waiting. |
 | `meta` | `key` | — | Key/value scratchpad: crypto salt, challenge, enabled flag. |
 
 **The store is no longer authoritative as of v1.7.** When a row is

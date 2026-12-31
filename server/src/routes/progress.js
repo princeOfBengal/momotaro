@@ -4,7 +4,7 @@ const { asyncWrapper } = require('../middleware/asyncWrapper');
 const { saveMediaListEntry } = require('../metadata/anilist');
 const { getUserAniList } = require('./settings');
 const { hiddenLibraryIds, visibleLibrarySql } = require('../auth/libraryAccess');
-const { safeJsonParse, csvEscape, formatUnix, chapterOrderSql, isVolumeSql } = require('../utils');
+const { safeJsonParse, progressPayload, csvEscape, formatUnix, chapterOrderSql, isVolumeSql } = require('../utils');
 
 const router = express.Router();
 
@@ -14,14 +14,7 @@ router.get('/progress/:mangaId', asyncWrapper(async (req, res) => {
   const userId = req.user.id;
   const progress = db.prepare('SELECT * FROM progress WHERE user_id = ? AND manga_id = ?')
     .get(userId, req.params.mangaId);
-  if (!progress) return res.json({ data: null });
-
-  res.json({
-    data: {
-      ...progress,
-      completed_chapters: safeJsonParse(progress.completed_chapters, []),
-    },
-  });
+  res.json({ data: progressPayload(progress) });
 }));
 
 // PUT /api/progress/:mangaId
@@ -77,12 +70,7 @@ router.put('/progress/:mangaId', asyncWrapper(async (req, res) => {
   if (newlyCompleted) recordHistory(db, userId, mangaId, chapterId, 'completed');
 
   const updated = db.prepare('SELECT * FROM progress WHERE user_id = ? AND manga_id = ?').get(userId, mangaId);
-  res.json({
-    data: {
-      ...updated,
-      completed_chapters: safeJsonParse(updated.completed_chapters, []),
-    },
-  });
+  res.json({ data: progressPayload(updated) });
 
   // Fire-and-forget AniList sync (don't block the response).
   // Only sync when a chapter was just newly completed — page-by-page progress
@@ -167,12 +155,7 @@ router.patch('/progress/:mangaId/chapter/:chapterId', asyncWrapper(async (req, r
   if (completionChanged && completed) recordHistory(db, userId, mangaId, chapterId, 'completed');
 
   const updated = db.prepare('SELECT * FROM progress WHERE user_id = ? AND manga_id = ?').get(userId, mangaId);
-  res.json({
-    data: {
-      ...updated,
-      completed_chapters: safeJsonParse(updated.completed_chapters, []),
-    },
-  });
+  res.json({ data: progressPayload(updated) });
 
   // Fire-and-forget AniList sync — only when the chapter's completion state
   // actually flipped, so a no-op toggle (e.g. marking an already-complete

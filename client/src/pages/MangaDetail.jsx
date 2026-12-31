@@ -3,6 +3,7 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import { api, isOfflineNow } from '../api/client';
 import { useAdminTask } from '../hooks/useAdminTask';
 import { useAutoRecover } from '../hooks/useAutoRecover';
+import { useRefreshOnChange } from '../hooks/useRefreshOnChange';
 import { isTransientError } from '../utils/recovery';
 import { useConnectivity } from '../context/ConnectivityContext';
 import { useUserPref, usePreferences } from '../context/PreferencesContext';
@@ -2108,21 +2109,6 @@ export default function MangaDetail() {
     startUrl:  `/api/manga/${id}/optimize`,
     statusUrl: `/api/manga/${id}/optimize/status`,
   });
-  // When the per-manga optimize completes, pull the manga fresh so the
-  // chapter list reflects the renames. Once per running→done transition.
-  // IMPORTANT: this useRef + useEffect pair must sit above the
-  // `if (loading)` / `if (error)` early returns further down — otherwise
-  // hook order changes across renders and React unmounts the tree.
-  const prevOptimizeDoneRef = useRef(false);
-  useEffect(() => {
-    if (optimizeTask.isDone && !prevOptimizeDoneRef.current) {
-      api.getManga(id).then(updated => {
-        setManga(prev => ({ ...prev, ...updated }));
-      }).catch(() => {});
-    }
-    prevOptimizeDoneRef.current = optimizeTask.isDone;
-  }, [optimizeTask.isDone, id]);
-
   // Refresh — single-folder rescan triggered from the navbar refresh button.
   // `refreshing` controls the spinner state on the icon; `refreshFlash`
   // shows a small inline status pill ("+3 chapters" / "no changes" / error)
@@ -2273,6 +2259,71 @@ export default function MangaDetail() {
   const showInfoRef = useRef(false);
   useEffect(() => { showInfoRef.current = showInfo; }, [showInfo]);
 
+  // Refetch the manga and its chapter list after something on the server changed
+  // them, and drop the More Info figures so the next open (or the open modal)
+  // reflects the change.
+  const refreshesRef = useRef(0); // refetches in flight
+  // Progress edits made on this page. A refetch that overlaps one may carry the
+  // progress from before it, so it leaves the progress on screen alone.
+  const progressEditsRef = useRef({ pending: 0, count: 0 });
+  const refreshManga = useCallback(async () => {
+    const editsBefore = progressEditsRef.current.count;
+    let fresh;
+    refreshesRef.current++;
+    try {
+      fresh = await api.getManga(id, { fresh: true });
+    } finally {
+      refreshesRef.current--;
+    }
+    if (loadedIdRef.current !== id) return; // moved on to another manga
+    const { pending, count } = progressEditsRef.current;
+    const overlapped = pending > 0 || count !== editsBefore;
+    setManga(prev => (overlapped ? { ...fresh, progress: prev?.progress ?? null } : fresh));
+    setInfoData(null);
+    setInfoError(null);
+    if (!showInfoRef.current) return;
+    setInfoLoading(true);
+    try {
+      const data = await api.getMangaInfo(id);
+      if (loadedIdRef.current === id) setInfoData(data);
+    } catch (err) {
+      if (loadedIdRef.current === id) setInfoError(err.message);
+    } finally {
+      setInfoLoading(false);
+    }
+  }, [id]);
+
+  // Run a request that changes the reading progress, so refetches know of it.
+  async function editProgress(request) {
+    const edits = progressEditsRef.current;
+    edits.pending++;
+    edits.count++;
+    try { return await request(); } finally { edits.pending--; }
+  }
+
+  // Pick up chapters found while the page is open, e.g. by the file watcher, and
+  // reading progress made elsewhere: in the Reader, when the service worker
+  // answered this page's load with the copy from before, or on another device.
+  // The Refresh button refetches on its own once its scan is done.
+  useRefreshOnChange({
+    enabled: !loading && !refreshing && !offlineData && String(manga?.id) === String(id),
+    version: `${manga?.chapters_version} ${manga?.progress?.version ?? null}`,
+    getVersion: async () => {
+      const v = await api.getMangaVersion(id);
+      return { version: `${v.chapters_version} ${v.progress_version}` };
+    },
+    // One already in flight may cover it; if not, the next check will tell.
+    refresh: () => (refreshesRef.current > 0 ? undefined : refreshManga()),
+  });
+
+  // When the per-manga optimize completes, refetch so the chapter list reflects
+  // the renames. Once per running→done transition.
+  const prevOptimizeDoneRef = useRef(false);
+  useEffect(() => {
+    if (optimizeTask.isDone && !prevOptimizeDoneRef.current) refreshManga().catch(() => {});
+    prevOptimizeDoneRef.current = optimizeTask.isDone;
+  }, [optimizeTask.isDone, refreshManga]);
+
   // Watch for library scans (started elsewhere, e.g. Settings → Libraries)
   // and refresh the manga + More Info stats when one completes. Completion
   // is detected by the server's `finishedAt` stamp advancing — not by a
@@ -2306,25 +2357,7 @@ export default function MangaDetail() {
         const last = lastFinishedAtRef.current;
         lastFinishedAtRef.current = finishedAt;
         if (last !== undefined && finishedAt != null && finishedAt !== last) {
-          try {
-            const fresh = await api.getManga(id);
-            if (cancelled) return;
-            setManga(fresh);
-          } catch { /* keep prior manga */ }
-          if (cancelled) return;
-          setInfoData(null);
-          setInfoError(null);
-          if (showInfoRef.current) {
-            setInfoLoading(true);
-            try {
-              const data = await api.getMangaInfo(id);
-              if (!cancelled) setInfoData(data);
-            } catch (err) {
-              if (!cancelled) setInfoError(err.message);
-            } finally {
-              if (!cancelled) setInfoLoading(false);
-            }
-          }
+          await refreshManga(); // on failure the prior manga stays
         }
       } catch { /* network/auth blip — try again next tick */ }
       if (!cancelled) {
@@ -2349,7 +2382,7 @@ export default function MangaDetail() {
       if (timer) clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [id]);
+  }, [refreshManga]);
 
   async function handleRefresh() {
     if (refreshing) return;
@@ -2360,23 +2393,7 @@ export default function MangaDetail() {
       // Re-fetch the manga so the chapter list re-renders with anything
       // the scan added/removed. Single round-trip — much cheaper than the
       // full library reload that would happen if the user manually scanned.
-      const fresh = await api.getManga(id);
-      setManga(fresh);
-      // Invalidate the More Info cache so the next open (or the currently
-      // open modal) reflects the post-rescan file count and folder size.
-      setInfoData(null);
-      setInfoError(null);
-      if (showInfo) {
-        setInfoLoading(true);
-        try {
-          const data = await api.getMangaInfo(id);
-          setInfoData(data);
-        } catch (err) {
-          setInfoError(err.message);
-        } finally {
-          setInfoLoading(false);
-        }
-      }
+      await refreshManga();
       const added = result?.added | 0;
       const removed = result?.removed | 0;
       let text;
@@ -2451,10 +2468,9 @@ export default function MangaDetail() {
   async function handleResetProgress() {
     if (!(await appConfirm('Reset all reading progress for this manga?', { danger: true, okLabel: 'Reset' }))) return;
     try {
-      await api.resetProgress(id);
+      await editProgress(() => api.resetProgress(id));
       clearResume(id);
-      const data = await api.getManga(id);
-      setManga(data);
+      await refreshManga();
     } catch (err) {
       appAlert('Failed to reset progress: ' + err.message);
     }
@@ -2648,8 +2664,7 @@ export default function MangaDetail() {
       // reflected immediately. Cover gets a cache-bust too so a freshly-saved
       // source-specific cover (e.g. mal_cover) is reloaded by the picker.
       try {
-        const data = await api.getManga(id);
-        setManga(data);
+        await refreshManga();
         setCoverBust(Date.now());
       } catch (refreshErr) {
         console.warn('[Export] Refresh after export failed:', refreshErr);
@@ -2810,8 +2825,10 @@ export default function MangaDetail() {
       return { ...prev, progress: { ...(prev.progress || {}), completed_chapters: newCompleted } };
     });
     try {
-      const result = await api.markChapterRead(id, chapterId, completed);
-      setManga(prev => ({ ...prev, progress: result }));
+      const result = await editProgress(() => api.markChapterRead(id, chapterId, completed));
+      // Offline the change is only queued, so there is no progress in the answer;
+      // what is on screen already includes it.
+      if (!result?.offline) setManga(prev => ({ ...prev, progress: result }));
     } catch {
       setManga(prev => ({ ...prev, progress: prevProgress }));
     } finally {

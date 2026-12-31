@@ -1,3 +1,4 @@
+import { isTransientError } from '../utils/recovery.js';
 import { getHiddenLibraries, setHiddenLibraries, clearHiddenLibraries } from './hiddenLibraries.js';
 
 // ── Server URL resolution ────────────────────────────────────────────────────
@@ -282,7 +283,10 @@ async function apiFetch(path, options = {}) {
   // `raw: true` returns the full JSON envelope ({ data, next_cursor, ... })
   // instead of just `data`. Used for paginated endpoints where the caller
   // needs the cursor + has_more fields alongside the rows.
-  const { timeoutMs = 15_000, signal: userSignal, raw = false, ...fetchOptions } = options;
+  //
+  // `background: true` marks a poll nobody is waiting for, which doesn't count
+  // as the app being in use.
+  const { timeoutMs = 15_000, signal: userSignal, raw = false, background = false, ...fetchOptions } = options;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -326,7 +330,7 @@ async function apiFetch(path, options = {}) {
       err.body = json;
       throw err;
     }
-    refreshAccessSoon();
+    if (!background) refreshAccessSoon();
     // Rewrite any `/thumbnails/*` and `/api/pages/N/image` URLs the server
     // baked into the response so `<img src>` requests (a) hit the real
     // server instead of the Capacitor asset shell, and (b) carry the
@@ -443,6 +447,9 @@ function _reportPageDimensions(pageId, width, height) {
   }
 }
 
+// The latest updateProgress() request; settles when it does, never rejects.
+let _progressWrite = Promise.resolve();
+
 const _rawApi = {
   // Library
   getLibrary: (params = {}, options = {}) => {
@@ -455,7 +462,11 @@ const _rawApi = {
     const q = new URLSearchParams(params).toString();
     return apiFetch(`/api/library/letters${q ? '?' + q : ''}`);
   },
-  getManga: (id) => apiFetch(`/api/manga/${id}`),
+  // `fresh` (here and in getHome) skips the browser's and the service worker's
+  // copies and replaces them. The service worker looks for this cache mode, see
+  // vite.config.js.
+  getManga: (id, { fresh = false } = {}) =>
+    apiFetch(`/api/manga/${id}`, fresh ? { cache: 'reload' } : {}),
   // Manga that share ≥75% of this manga's tags (genres) and clear the given
   // average-rating floor. `minScore` is the caller's home_discover_min_score
   // pref, forwarded as ?min_score= (the server stays stateless w.r.t. prefs).
@@ -474,6 +485,14 @@ const _rawApi = {
   deleteManga: (id) =>
     apiFetch(`/api/manga/${id}`, { method: 'DELETE' }),
   getChapters: (mangaId) => apiFetch(`/api/manga/${mangaId}/chapters`),
+  // The `chapters_version` and `progress.version` a getManga() result would
+  // have now, as { chapters_version, progress_version }. Waits for a progress
+  // write under way: leaving the Reader sends its last one just as the series
+  // page opens and asks for this.
+  getMangaVersion: async (mangaId) => {
+    await _progressWrite;
+    return apiFetch(`/api/manga/${mangaId}/version`, { background: true });
+  },
   getChapter: (id) => apiFetch(`/api/chapters/${id}`),
   getPages: (chapterId) => apiFetch(`/api/chapters/${chapterId}/pages`),
   // Variant of getPages that returns the full server envelope including the
@@ -522,8 +541,11 @@ const _rawApi = {
 
   // Progress
   getProgress: (mangaId) => apiFetch(`/api/progress/${mangaId}`),
-  updateProgress: (mangaId, body) =>
-    apiFetch(`/api/progress/${mangaId}`, { method: 'PUT', body: JSON.stringify(body) }),
+  updateProgress: (mangaId, body) => {
+    const write = apiFetch(`/api/progress/${mangaId}`, { method: 'PUT', body: JSON.stringify(body) });
+    _progressWrite = write.catch(() => {});
+    return write;
+  },
   resetProgress: (mangaId) =>
     apiFetch(`/api/progress/${mangaId}`, { method: 'DELETE' }),
   markChapterRead: (mangaId, chapterId, completed) =>
@@ -776,6 +798,7 @@ const _rawApi = {
   //   favoriteGenres              — string[] (manual override; max 6)
   //   genreRibbonCount            — 1..8 (number of per-genre ribbons)
   //   recentWindowHours           — 0 = unbounded; else "added in last N hours"
+  //   fresh                       — skip the browser's and service worker's copies
   getHome: ({
     minScore,
     discoverMinScore,
@@ -787,6 +810,7 @@ const _rawApi = {
     favoriteGenres,
     genreRibbonCount,
     recentWindowHours,
+    fresh = false,
   } = {}) => {
     const params = new URLSearchParams();
     if (minScore !== undefined && minScore !== null) {
@@ -820,8 +844,12 @@ const _rawApi = {
       params.set('recent_window_hours', String(recentWindowHours));
     }
     const qs = params.toString();
-    return apiFetch(`/api/home${qs ? '?' + qs : ''}`);
+    return apiFetch(`/api/home${qs ? '?' + qs : ''}`, fresh ? { cache: 'reload' } : {});
   },
+
+  // Differs from the `version` of a getHome() result once series or chapters
+  // have been added since.
+  getHomeVersion: () => apiFetch('/api/home/version', { background: true }),
 
   // Per-user preferences, synced server-side via /api/user/preferences.
   // GET returns every key as a flat object; PUT merges (each key in the body
@@ -1333,9 +1361,32 @@ const OFFLINE_ROUTED_METHODS = new Set([
   'getAnilistStatus',
   'getMangaReadingLists',
   'getGallery',
-  'updateProgress',
-  'markChapterRead',
 ]);
+
+// Progress writes that can't reach the server wait in the outbox (outboxSync.js)
+// instead of being lost. This doesn't rely on `isOfflineNow()` alone: it lags
+// behind, and in the PWA the service worker can answer the health ping from its
+// cache. While any are waiting, new ones join them, because sending those
+// directly would let an older reading position overwrite them later.
+let _progressWaiting = false;
+export function setProgressWaiting(waiting) { _progressWaiting = waiting; }
+
+function queueWhenUnreachable(send, toPayload) {
+  const queue = async (mangaId, args) => {
+    const { queueProgressWrite } = await import('./outboxSync.js');
+    await queueProgressWrite(mangaId, toPayload(...args));
+    return { ok: true, offline: true };
+  };
+  return async (mangaId, ...args) => {
+    if (_progressWaiting || isOfflineNow()) return queue(mangaId, args);
+    try {
+      return await send(mangaId, ...args);
+    } catch (err) {
+      if (!isTransientError(err)) throw err;
+      return queue(mangaId, args);
+    }
+  };
+}
 
 function createRoutedApi(raw) {
   // Lazy-import the offline shim so the offline subsystem isn't loaded by
@@ -1402,6 +1453,9 @@ function createRoutedApi(raw) {
     }
     return raw.pageImageUrl(pageId, opts);
   };
+
+  wrapped.updateProgress  = queueWhenUnreachable(raw.updateProgress, body => body);
+  wrapped.markChapterRead = queueWhenUnreachable(raw.markChapterRead, (chapterId, completed) => ({ chapterId, completed }));
 
   return wrapped;
 }

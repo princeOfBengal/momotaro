@@ -39,6 +39,10 @@ const ipEnrichment = require('./ipEnrichment');
 
 const FLUSH_INTERVAL_MS = 60_000;
 
+// Open Home and series pages ask for these every 15 s. Counting them would log
+// a heartbeat a minute for a device that is only sitting there.
+const VERSION_POLL_RE = /^\/api\/(home|manga\/\d+)\/version$/;
+
 // clientId -> { count, lastIp, lastUa, lastFingerprint }
 const pendingMetrics = new Map();
 // clientId -> last flush time (ms)
@@ -229,7 +233,7 @@ function recordEvent(eventType, fields = {}) {
  * the request_count update.
  */
 function recordClientRequest(clientId, req) {
-  if (!clientId) return;
+  if (!clientId || VERSION_POLL_RE.test(pathOf(req))) return;
   const now = Date.now();
   const fp = fingerprint(req);
   const m = pendingMetrics.get(clientId) || { count: 0 };

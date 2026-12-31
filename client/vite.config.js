@@ -174,6 +174,32 @@ export default defineConfig({
             handler: 'NetworkOnly',
           },
 
+          // ── 3c. Refresh after a change ────────────────────────────────────────
+          // Open Home and series pages poll a version and, when chapters or
+          // reading progress have changed, refetch with `cache: 'reload'`. Rule 4 would answer both
+          // with the copy from before. The refetch replaces that copy, so the
+          // next visit starts from it. More Info describes the folder as it is
+          // now, so an old copy of that is never useful either.
+          {
+            urlPattern: /\/api\/(home\/version|manga\/\d+\/(version|info))/,
+            handler: 'NetworkOnly',
+          },
+          {
+            urlPattern: ({ url, request }) =>
+              /^\/api\/(home|manga)(\/|$)/.test(url.pathname) && request.cache === 'reload',
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'browse-data',
+              matchOptions: { ignoreVary: true },
+              expiration: {
+                matchOptions: { ignoreVary: true },
+                maxEntries: 100,
+                maxAgeSeconds: 30 * 24 * 60 * 60, // 30 days
+              },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
+
           // ── 4. Browse & discovery data ────────────────────────────────────────
           // Library listings, manga details, chapter lists, reading lists, stats.
           // These change only on scan or metadata update, so showing cached data

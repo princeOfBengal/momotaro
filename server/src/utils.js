@@ -5,11 +5,27 @@
  * from anywhere without creating circular module loads.
  */
 
+const crypto = require('crypto');
 const path = require('path');
 
 /** Parse a JSON string, returning `fallback` on any error. */
 function safeJsonParse(str, fallback) {
   try { return JSON.parse(str); } catch { return fallback; }
+}
+
+/**
+ * A `progress` row as the API returns it, or null if there is none. `version`
+ * changes whenever the reading position or the read chapters do, so a series
+ * page can tell that the progress it shows is out of date.
+ */
+function progressPayload(row) {
+  if (!row) return null;
+  const state = JSON.stringify([row.current_chapter_id, row.current_page, row.completed_chapters]);
+  return {
+    ...row,
+    completed_chapters: safeJsonParse(row.completed_chapters, []),
+    version: crypto.createHash('sha1').update(state).digest('hex').slice(0, 12),
+  };
 }
 
 /**
@@ -217,7 +233,7 @@ function setSetting(db, key, value) {
 }
 
 module.exports = {
-  safeJsonParse, csvEscape, formatUnix, getSetting, setSetting,
+  safeJsonParse, progressPayload, csvEscape, formatUnix, getSetting, setSetting,
   naturalSort, compareByBasename, expandChapterRange, readWeightSql, chapterOrderSql,
   isVolumeSql, VOLUME_MIN_PAGES, computeMissingSequence, computeAggregateScore,
 };

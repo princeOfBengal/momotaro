@@ -6,6 +6,7 @@ import AppSidebar from '../components/AppSidebar';
 import { useUserPref } from '../context/PreferencesContext';
 import { useLibraryNames } from '../hooks/useLibraryNames';
 import { useAutoRecover } from '../hooks/useAutoRecover';
+import { useRefreshOnChange } from '../hooks/useRefreshOnChange';
 import { isTransientError } from '../utils/recovery';
 // MangaCard is also statically imported by Library, so it lives in the main
 // chunk regardless — no benefit to lazy-loading it here.
@@ -408,7 +409,7 @@ export default function Home() {
   // stalled by a dead connection can fail long after its retry succeeded.
   const loadSeqRef = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ fresh = false } = {}) => {
     const seq = ++loadSeqRef.current;
     const offline = isOfflineNow();
     try {
@@ -424,6 +425,7 @@ export default function Home() {
         favoriteGenres: favGenresMode === 'manual' ? favGenresManual : undefined,
         genreRibbonCount,
         recentWindowHours,
+        fresh,
       });
       if (seq !== loadSeqRef.current) return;
       setData(fetched);
@@ -467,6 +469,14 @@ export default function Home() {
   useAutoRecover({
     reload: () => { load(); loadLibraries(); loadReadingLists(); },
     loading, failed, offlineData,
+  });
+
+  // Pick up series and chapters found while Home is open.
+  useRefreshOnChange({
+    enabled: !!data && !offlineData,
+    version: data?.version,
+    getVersion: api.getHomeVersion,
+    refresh: () => load({ fresh: true }),
   });
 
   // Debounced search. 300 ms matches the Library page so cross-page muscle

@@ -591,15 +591,14 @@ export default function Reader() {
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [extracting, fastChapterOpen, chapterId]);
 
-  // Load manga + sibling chapters
+  // Load manga + sibling chapters. The chapters come with the manga rather than
+  // from getChapters, whose cached copy can be older than the one the series
+  // page showed.
   useEffect(() => {
     if (!mangaId) return;
-    Promise.all([
-      api.getManga(mangaId),
-      api.getChapters(mangaId),
-    ]).then(([m, chs]) => {
+    api.getManga(mangaId).then(m => {
       setManga(m);
-      setAllChapters(chs.sort(compareChapters));
+      setAllChapters([...(m.chapters || [])].sort(compareChapters));
     }).catch(() => {});
   }, [mangaId, reloadKey]);
 
@@ -905,7 +904,7 @@ export default function Reader() {
 
   const chapterIdx = allChapters.findIndex(c => c.id === parseInt(chapterId, 10));
   const hasPrevChapter = chapterIdx > 0;
-  const hasNextChapter = chapterIdx < allChapters.length - 1;
+  const hasNextChapter = chapterIdx !== -1 && chapterIdx < allChapters.length - 1;
 
   if (loading) return (
     <div className="reader-loading">

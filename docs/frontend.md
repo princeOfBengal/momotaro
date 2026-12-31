@@ -136,7 +136,7 @@ The pagination + snapshot helpers (`appendUnique`, `browseCountKey`, `shouldPers
   - When the chapter has an `extra_label` (Omake, Bonus, Extra, Artbook, Side Story, … — see [scanner.md § Extra-content labels](./scanner.md#extra-content-labels)), `withExtraLabel` appends it to the numeric forms: `Chapter 5 · Omake`, so bonus material is distinguishable from the regular chapter sharing its number. Not appended to the `folder_name` fallback, which already carries the wording. The same helper labels the resume subtitle, the Reader top bar, Home's Continue Reading tiles / resume hero, and Art Gallery items.
   - The chapter filter box also matches `extra_label`, so typing "omake" finds every omake.
 - **Art Gallery** — a grid of user-bookmarked pages rendered at the bottom of the page, below the chapter list. Populated via the *Add to Art Gallery* button in the reader (see [reader.md](./reader.md)). The grid is `repeat(auto-fill, minmax(140px, 1fr))` with each tile showing the page's downscaled gallery thumbnail (`thumb_url`, aspect-ratio 2/3, `object-fit: cover`), a label with the chapter/volume string and the 1-based page number, and a circular ✕ remove button overlayed in the top-right corner. The ✕ is hidden on desktop until hover/focus, and always visible on touch devices via `@media (hover: none)`. Clicking a tile navigates to `/read/:chapterId?page=<page_index>&mangaId=<id>` so the user lands on the exact page. Data comes from `GET /api/manga/:id/gallery`, which is fetched once on mount and kept in component state; removal goes through `DELETE /api/manga/:id/gallery/:itemId`. When the list is empty the section shows a hint pointing the user at the reader button.
-- **Nav drawer** — hamburger button (☰) in the navbar opens a slide-in drawer listing all libraries and reading lists. Clicking an entry navigates to `/` and passes `{ library: id }` or `{ list: id }` in React Router location state, which `Library` reads on mount to pre-select the filter.
+- **Sidebar** — the shared [`AppSidebar`](#appsidebar), as on Home. Above 700 px it is always visible and, because chapter lists run long, stays put under the navbar (`position: sticky`, set in `MangaDetail.css`) and scrolls on its own; at `≤ 700px` it is the usual drawer behind the hamburger button. It is present in the loading and error states too. `readingLists` feeds both the sidebar and the *Lists* dropdown, so toggling a list updates the sidebar's count. The dropdown stays hidden until this manga's memberships (`mangaListIds`) have loaded.
 - **Optimize button** (admin; in the Settings dropdown on mobile) — opens the *Optimize Chapters* modal, driven by `useAdminTask` against `POST /api/manga/:id/optimize` + its status endpoint (see [api.md § Optimization](./api.md#optimization) for the full rules). Phases:
   - *Confirm* — lists what will happen: folders → `.cbz` (metadata files such as `ComicInfo.xml` / `.json` moved to the series folder first), `.zip` → `.cbz`, standardized names, duplicate chapters/volumes collapsed to the largest copy, and a warning that originals and smaller duplicates are deleted.
   - *Running* — spinner with elapsed time; the modal can't be closed mid-run.
@@ -417,7 +417,7 @@ struck-through vs filled. Persists to `home_discover_excluded_genres` /
 
 ### `AppSidebar`
 
-Shared left-rail sidebar rendered by Home, Library, Genres, ArtGallery, and ThirdPartySourcing. Contents, top to bottom:
+Shared left-rail sidebar rendered by Home, Library, MangaDetail, Genres, ArtGallery, and ThirdPartySourcing. Contents, top to bottom:
 
 - **Home** shortcut (always present) — `<Link to="/">` with a house icon.
 - **Libraries** — each configured library (with manga count) and, when there are ≥ 2, an **All Libraries** aggregate entry.
@@ -654,7 +654,7 @@ The app is fully responsive and designed to work on phones and small screens. No
 
 | Breakpoint | Affects |
 | --- | --- |
-| `≤ 700px` | Library page drawer, global button tap targets |
+| `≤ 700px` | Sidebar drawer (every page with `AppSidebar`), global button tap targets |
 | `≤ 640px` | MangaDetail layout, Settings tab bar |
 | `≤ 600px` | Reader controls, MangaDetail bottom-sheet modals |
 | `≤ 580px` | Libraries management page |

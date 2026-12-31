@@ -1,9 +1,19 @@
-.detail-page {
-  min-height: 100vh;
-  min-height: 100dvh;
+/* The page shell and the sidebar / drawer come from Library.css. Chapter lists
+   can run very long, so beside the content (above the 700px drawer breakpoint)
+   the sidebar stays put under the navbar and scrolls on its own. */
+@media (min-width: 701px) {
+  .detail-page .library-sidebar {
+    position: sticky;
+    top: calc(60px + env(safe-area-inset-top, 0px));
+    height: calc(100vh - 60px - env(safe-area-inset-top, 0px));
+    height: calc(100dvh - 60px - env(safe-area-inset-top, 0px));
+    overflow-y: auto;
+  }
 }
 
 .detail-main {
+  flex: 1;
+  min-width: 0;
   max-width: 1100px;
   margin: 0 auto;
   padding: 32px 24px;
@@ -25,6 +35,12 @@
   overflow: hidden;
   background: var(--bg-card);
   border: 1px solid var(--border);
+}
+
+/* Beside the sidebar on a narrow window the text column gets tall; don't let it
+   stretch the cover out of its 2:3 shape. */
+@media (min-width: 701px) and (max-width: 1000px) {
+  .detail-cover { align-self: flex-start; }
 }
 
 .detail-cover img {
@@ -1547,124 +1563,6 @@
   color: #f44336;
 }
 
-/* Nav drawer */
-.detail-nav-hamburger {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: none;
-  border: none;
-  color: var(--text-primary);
-  cursor: pointer;
-  padding: 6px;
-  border-radius: var(--radius-sm);
-  flex-shrink: 0;
-}
-.detail-nav-hamburger:hover { background: var(--bg-hover); }
-
-.detail-nav-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  z-index: 199;
-}
-
-.detail-nav-drawer {
-  position: fixed;
-  top: 0;
-  left: 0;
-  bottom: 0;
-  width: 240px;
-  background: var(--bg-primary);
-  border-right: 1px solid var(--border);
-  z-index: 200;
-  display: flex;
-  flex-direction: column;
-  transform: translateX(-100%);
-  transition: transform 0.25s ease;
-}
-.detail-nav-drawer.open { transform: translateX(0); }
-
-.detail-nav-drawer-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-.detail-nav-drawer-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.detail-nav-drawer-close {
-  background: none;
-  border: none;
-  color: var(--text-muted);
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 2px 6px;
-  border-radius: 4px;
-}
-.detail-nav-drawer-close:hover { color: var(--text-primary); background: var(--bg-hover); }
-
-.detail-nav-drawer-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 12px 0;
-}
-
-.detail-nav-section-label {
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-muted);
-  padding: 8px 16px 6px;
-  margin: 0;
-}
-
-.detail-nav-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 16px;
-  background: none;
-  border: none;
-  color: var(--text-secondary);
-  font-size: 13px;
-  cursor: pointer;
-  text-align: left;
-  width: 100%;
-  transition: background 0.12s, color 0.12s;
-}
-.detail-nav-item:hover { background: var(--bg-hover); color: var(--text-primary); }
-
-.detail-nav-count {
-  font-size: 11px;
-  color: var(--text-muted);
-  background: var(--bg-surface);
-  padding: 1px 6px;
-  border-radius: 10px;
-  flex-shrink: 0;
-}
-
-.detail-nav-divider {
-  height: 1px;
-  background: var(--border);
-  margin: 8px 16px;
-}
-
-.detail-nav-loading {
-  display: flex;
-  justify-content: center;
-  padding: 20px;
-}
-
 /* More Info modal */
 .info-modal-box {
   max-width: 480px;
@@ -1877,9 +1775,7 @@
     min-width: var(--hit-comfort);
     min-height: var(--hit-comfort);
   }
-  .modal-close,
-  .detail-nav-drawer-close,
-  .detail-nav-hamburger {
+  .modal-close {
     min-width: var(--hit-comfort);
     min-height: var(--hit-comfort);
   }
@@ -1906,9 +1802,6 @@
 
   /* Chapter rows: ensure a comfortable tap height */
   .chapter-row { min-height: 52px; }
-
-  /* Hamburger: ensure adequate touch target */
-  .detail-nav-hamburger { width: 40px; height: 40px; }
 
   /* AniList panel: shrink the fixed-width label so rows don't overflow */
   .al-status-field { min-width: 90px; font-size: 11px; }

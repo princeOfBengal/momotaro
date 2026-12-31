@@ -65,6 +65,7 @@
 
 .library-sidebar-divider {
   height: 1px;
+  flex-shrink: 0; /* keep the line when the sidebar has to scroll */
   background: var(--border);
   margin: 10px 16px;
 }

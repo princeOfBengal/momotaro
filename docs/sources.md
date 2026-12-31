@@ -53,8 +53,8 @@ endpoint map rather than scrape the Cloudflare-gated public host.
 ## UI entry point
 
 A **Third Party Sourcing** link sits in the left sidebar (`AppSidebar`) directly
-below Art Gallery on every page that mounts `AppSidebar` (Home, Library, Genres,
-Art Gallery, ThirdPartySourcing itself). Clicking it routes to
+below Art Gallery on every page that mounts `AppSidebar` (Home, Library, manga
+pages, Genres, Art Gallery, ThirdPartySourcing itself). Clicking it routes to
 [/third-party-sourcing](../client/src/pages/ThirdPartySourcing.jsx).
 
 The page has four panes:

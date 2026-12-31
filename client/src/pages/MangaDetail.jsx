@@ -7,6 +7,7 @@ import { isTransientError } from '../utils/recovery';
 import { useConnectivity } from '../context/ConnectivityContext';
 import { useUserPref, usePreferences } from '../context/PreferencesContext';
 import { shuffleWithSeed } from '../utils/shuffle';
+import AppSidebar from '../components/AppSidebar';
 import Ribbon from '../components/Ribbon';
 import {
   queueChapter,
@@ -24,6 +25,7 @@ import { isAvailable as offlineStorageAvailable } from '../api/offlineStorage';
 import { getResume, clearResume } from '../utils/readingProgress';
 import { fmtSpan, withExtraLabel, compareChapters, countEntries, formatEntryCounts, entryNoun } from '../utils/format';
 import { appAlert, appConfirm, ensureAdminAccess } from '../dialog/dialogService';
+import './Library.css';
 import './MangaDetail.css';
 
 const CHAPTERS_COLLAPSED_COUNT = 5;
@@ -1914,9 +1916,12 @@ export default function MangaDetail() {
   // AniList reading status
   const [anilistStatus, setAnilistStatus] = useState(null); // null = loading
 
-  // Reading lists
+  // Sidebar data. `readingLists` also feeds the Lists dropdown.
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [libraries, setLibraries] = useState([]);
   const [readingLists, setReadingLists] = useState([]);
-  const [mangaListIds, setMangaListIds] = useState(new Set());
+  // IDs of the lists this manga is in; null until they have loaded.
+  const [mangaListIds, setMangaListIds] = useState(null);
   const [togglingList, setTogglingList] = useState(null);
   const [showListDropdown, setShowListDropdown] = useState(false);
   const [showMetaModal, setShowMetaModal] = useState(false);
@@ -2007,12 +2012,6 @@ export default function MangaDetail() {
   const [infoLoading, setInfoLoading] = useState(false);
   const [infoError, setInfoError] = useState(null);
 
-  // Nav drawer (libraries + reading lists)
-  const [showNavDrawer, setShowNavDrawer] = useState(false);
-  const [navLibraries, setNavLibraries] = useState([]);
-  const [navLists, setNavLists] = useState([]);
-  const [navLoaded, setNavLoaded] = useState(false);
-
   // Primary fetch — the page paints as soon as the manga row + chapter list
   // arrive. Only a failure HERE shows the full-page error state; the
   // secondary data below degrades its own widgets instead. (Previously all
@@ -2049,27 +2048,38 @@ export default function MangaDetail() {
 
   useAutoRecover({ reload: () => setReloadKey(k => k + 1), loading, failed, offlineData });
 
-  // Secondary data — the AniList tracking panel and the Lists dropdown.
-  // Fired in parallel with getManga but never blocks first paint. State is
-  // reset on id change BEFORE the fetches so a detail→detail navigation
-  // can't act on the previous manga's list memberships (toggling a list
-  // entry against stale mangaListIds would edit the wrong manga's lists).
+  // Sidebar data doesn't depend on the manga, so it is kept across
+  // detail→detail navigation and a failed refetch leaves it as it was.
+  const loadLibraries = useCallback(() => {
+    api.getLibraries().then(d => setLibraries(d)).catch(() => {});
+  }, []);
+  const loadReadingLists = useCallback(() => {
+    api.getReadingLists().then(d => setReadingLists(d)).catch(() => {});
+  }, []);
+  useEffect(() => {
+    loadLibraries();
+    loadReadingLists();
+  }, [loadLibraries, loadReadingLists, reloadKey]);
+
+  // Secondary data — the AniList tracking panel and this manga's list
+  // memberships. Fired in parallel with getManga but never blocks first
+  // paint. State is reset on id change BEFORE the fetches so a detail→detail
+  // navigation can't act on the previous manga's list memberships (toggling a
+  // list entry against stale mangaListIds would edit the wrong manga's
+  // lists); the Lists dropdown stays hidden until the new ones arrive.
   // Per-call fallbacks: a failed AniList probe renders the disconnected
   // panel rather than an infinite spinner (`status === null` means loading
-  // forever); failed list fetches leave the dropdown empty.
+  // forever); a failed membership fetch shows every list unticked.
   useEffect(() => {
     let cancelled = false;
     setAnilistStatus(null);
-    setReadingLists([]);
-    setMangaListIds(new Set());
+    setMangaListIds(null);
     Promise.all([
       api.getAnilistStatus(id).catch(() => ({ logged_in: false })),
-      api.getReadingLists().catch(() => []),
       api.getMangaReadingLists(id).catch(() => []),
-    ]).then(([statusData, listsData, listIds]) => {
+    ]).then(([statusData, listIds]) => {
       if (cancelled) return;
       setAnilistStatus(statusData);
-      setReadingLists(listsData);
       setMangaListIds(new Set(listIds));
     });
     return () => { cancelled = true; };
@@ -2292,14 +2302,21 @@ export default function MangaDetail() {
   async function handleToggleList(listId) {
     if (togglingList === listId) return;
     setTogglingList(listId);
+    const adding = !mangaListIds.has(listId);
     try {
-      if (mangaListIds.has(listId)) {
-        await api.removeFromReadingList(listId, manga.id);
-        setMangaListIds(prev => { const s = new Set(prev); s.delete(listId); return s; });
-      } else {
-        await api.addToReadingList(listId, manga.id);
-        setMangaListIds(prev => new Set([...prev, listId]));
-      }
+      if (adding) await api.addToReadingList(listId, manga.id);
+      else        await api.removeFromReadingList(listId, manga.id);
+      setMangaListIds(prev => {
+        if (!prev) return prev; // moved on to another manga meanwhile
+        const next = new Set(prev);
+        if (adding) next.add(listId);
+        else        next.delete(listId);
+        return next;
+      });
+      // Keep the sidebar's count in step.
+      setReadingLists(prev => prev.map(l => (
+        l.id === listId ? { ...l, manga_count: l.manga_count + (adding ? 1 : -1) } : l
+      )));
     } catch (err) {
       appAlert('Failed to update reading list: ' + err.message);
     } finally {
@@ -2493,37 +2510,66 @@ export default function MangaDetail() {
     }
   }
 
+  // Shared by the loading, error and loaded layouts below, at the same place
+  // in each so the sidebar stays mounted as the page moves between them.
+  const hamburger = (
+    <button className="lib-hamburger" onClick={() => setDrawerOpen(true)} aria-label="Open menu">
+      <svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
+        <path fillRule="evenodd" d="M3 5h14a1 1 0 010 2H3a1 1 0 010-2zm0 4h14a1 1 0 010 2H3a1 1 0 010-2zm0 4h14a1 1 0 010 2H3a1 1 0 010-2z" clipRule="evenodd" />
+      </svg>
+    </button>
+  );
+  const drawerBackdrop = (
+    <div
+      className={`library-drawer-backdrop${drawerOpen ? ' open' : ''}`}
+      onClick={() => setDrawerOpen(false)}
+    />
+  );
+  const sidebar = (
+    <AppSidebar
+      libraries={libraries}
+      readingLists={readingLists}
+      drawerOpen={drawerOpen}
+      onCloseDrawer={() => setDrawerOpen(false)}
+      onReadingListsChanged={loadReadingLists}
+    />
+  );
+
   if (loading) return (
-    <div className="detail-page">
+    <div className="library-page detail-page">
       <nav className="navbar">
-        <button className="detail-nav-hamburger" onClick={openNavDrawer} aria-label="Browse libraries">
-          <svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
-            <path fillRule="evenodd" d="M3 5h14a1 1 0 010 2H3a1 1 0 010-2zm0 4h14a1 1 0 010 2H3a1 1 0 010-2zm0 4h14a1 1 0 010 2H3a1 1 0 010-2z" clipRule="evenodd" />
-          </svg>
-        </button>
+        {hamburger}
         <Link to="/library" className="btn btn-ghost">← Back</Link>
         <Link to="/" className="navbar-brand"><img src="/logo.png" alt="Momotaro" className="navbar-logo" /></Link>
         <div className="navbar-spacer" />
         <button className="btn-settings" onClick={() => navigate('/settings')} aria-label="Open settings" title="Settings">⚙</button>
       </nav>
-      <div className="loading-center"><div className="spinner" /></div>
+      {drawerBackdrop}
+      <div className="library-layout">
+        {sidebar}
+        <main className="detail-main">
+          <div className="loading-center"><div className="spinner" /></div>
+        </main>
+      </div>
     </div>
   );
 
   if (error) return (
-    <div className="detail-page">
+    <div className="library-page detail-page">
       <nav className="navbar">
-        <button className="detail-nav-hamburger" onClick={openNavDrawer} aria-label="Browse libraries">
-          <svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
-            <path fillRule="evenodd" d="M3 5h14a1 1 0 010 2H3a1 1 0 010-2zm0 4h14a1 1 0 010 2H3a1 1 0 010-2zm0 4h14a1 1 0 010 2H3a1 1 0 010-2z" clipRule="evenodd" />
-          </svg>
-        </button>
+        {hamburger}
         <Link to="/library" className="btn btn-ghost">← Back</Link>
         <Link to="/" className="navbar-brand"><img src="/logo.png" alt="Momotaro" className="navbar-logo" /></Link>
         <div className="navbar-spacer" />
         <button className="btn-settings" onClick={() => navigate('/settings')} aria-label="Open settings" title="Settings">⚙</button>
       </nav>
-      <div className="error-message"><h2>Error</h2><p>{error}</p></div>
+      {drawerBackdrop}
+      <div className="library-layout">
+        {sidebar}
+        <main className="detail-main">
+          <div className="error-message"><h2>Error</h2><p>{error}</p></div>
+        </main>
+      </div>
     </div>
   );
 
@@ -2633,6 +2679,8 @@ export default function MangaDetail() {
   // req.query.t as an array, which fails the token check on paired setups.
   const coverUrl = coverBase ? `${coverBase}${coverBust ? (coverBase.includes('?') ? '&' : '?') + `cb=${coverBust}` : ''}` : null;
   const genres = Array.isArray(manga.genres) ? manga.genres : [];
+  // Counted from the lists themselves so one deleted in the sidebar drops out.
+  const mangaListCount = mangaListIds ? readingLists.filter(l => mangaListIds.has(l.id)).length : 0;
   const hasMetadata = manga.metadata_source && manga.metadata_source !== 'none';
 
   async function handleOptimize() {
@@ -2683,27 +2731,6 @@ export default function MangaDetail() {
   const optimizeResult = optimizeTask.result;
   const optimizeError  = optimizeTask.error || optimizeTask.lastError;
 
-  async function openNavDrawer() {
-    setShowNavDrawer(true);
-    if (navLoaded) return;
-    try {
-      const libs = await api.getLibraries();
-      setNavLibraries(libs);
-      setNavLists(readingLists);
-      setNavLoaded(true);
-    } catch { /* silently ignore — drawer still opens */ }
-  }
-
-  function goToLibrary(libraryId) {
-    setShowNavDrawer(false);
-    navigate('/library', { state: { library: libraryId } });
-  }
-
-  function goToList(listId) {
-    setShowNavDrawer(false);
-    navigate('/library', { state: { list: listId } });
-  }
-
   async function handleOpenInfo() {
     setShowInfo(true);
     if (infoData) return; // already fetched
@@ -2732,13 +2759,9 @@ export default function MangaDetail() {
   }
 
   return (
-    <div className="detail-page">
+    <div className="library-page detail-page">
       <nav className="navbar">
-        <button className="detail-nav-hamburger" onClick={openNavDrawer} aria-label="Browse libraries">
-          <svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
-            <path fillRule="evenodd" d="M3 5h14a1 1 0 010 2H3a1 1 0 010-2zm0 4h14a1 1 0 010 2H3a1 1 0 010-2zm0 4h14a1 1 0 010 2H3a1 1 0 010-2z" clipRule="evenodd" />
-          </svg>
-        </button>
+        {hamburger}
         <Link to="/library" className="btn btn-ghost detail-desktop-only">← Library</Link>
         <Link to="/" className="navbar-brand"><img src="/logo.png" alt="Momotaro" className="navbar-logo" /></Link>
         <div className="navbar-spacer" />
@@ -2805,495 +2828,499 @@ export default function MangaDetail() {
         <button className="btn-settings" onClick={() => navigate('/settings')} aria-label="Open settings" title="Settings">⚙</button>
       </nav>
 
-      <main className="detail-main">
-        <div className="detail-hero">
-          <div className="detail-cover detail-cover-clickable" onClick={() => setShowThumbPicker(true)}>
-            {coverUrl
-              ? <img src={coverUrl} alt={manga.title} />
-              : <div className="detail-cover-placeholder">📖</div>
-            }
-            {/* Hover overlay (desktop) and corner badge (touch) are mutually
-                exclusive — see CSS. Together they cover both pointer modes
-                without users having to discover the cover is tappable. */}
-            <div className="detail-cover-change-hint">Change</div>
-            <span className="detail-cover-edit-badge" aria-hidden="true">
-              <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14">
-                <path d="M17.414 2.586a2 2 0 00-2.828 0L7 10.172V13h2.828l7.586-7.586a2 2 0 000-2.828z" />
-                <path fillRule="evenodd" d="M2 6a2 2 0 012-2h4a1 1 0 010 2H4v10h10v-4a1 1 0 112 0v4a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" clipRule="evenodd" />
-              </svg>
-            </span>
-          </div>
+      {drawerBackdrop}
+      <div className="library-layout">
+        {sidebar}
+        <main className="detail-main">
+          <div className="detail-hero">
+            <div className="detail-cover detail-cover-clickable" onClick={() => setShowThumbPicker(true)}>
+              {coverUrl
+                ? <img src={coverUrl} alt={manga.title} />
+                : <div className="detail-cover-placeholder">📖</div>
+              }
+              {/* Hover overlay (desktop) and corner badge (touch) are mutually
+                  exclusive — see CSS. Together they cover both pointer modes
+                  without users having to discover the cover is tappable. */}
+              <div className="detail-cover-change-hint">Change</div>
+              <span className="detail-cover-edit-badge" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14">
+                  <path d="M17.414 2.586a2 2 0 00-2.828 0L7 10.172V13h2.828l7.586-7.586a2 2 0 000-2.828z" />
+                  <path fillRule="evenodd" d="M2 6a2 2 0 012-2h4a1 1 0 010 2H4v10h10v-4a1 1 0 112 0v4a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" clipRule="evenodd" />
+                </svg>
+              </span>
+            </div>
 
-          <div className="detail-info">
-            <h1 className="detail-title">{manga.title}</h1>
+            <div className="detail-info">
+              <h1 className="detail-title">{manga.title}</h1>
 
-            {manga.author && (
-              <p className="detail-author">{manga.author}</p>
-            )}
+              {manga.author && (
+                <p className="detail-author">{manga.author}</p>
+              )}
 
-            <div className="detail-meta">
-              {manga.status && <span className={`detail-status status-${manga.status.toLowerCase()}`}>{manga.status}</span>}
-              {manga.year && <span className="detail-year">{manga.year}</span>}
-              {/* Every provider rating the manga has, shown side by side. Falls
-                  back to the single averaged score when there's no per-source
-                  breakdown (e.g. a manga whose only rating came from a local
-                  metadata.json / ComicInfo file). */}
-              {(() => {
-                const RATING_SOURCES = [
-                  { key: 'anilist_score',      label: 'AniList' },
-                  { key: 'mal_score',          label: 'MAL' },
-                  { key: 'mangaupdates_score', label: 'MangaUpdates' },
-                ];
-                const present = RATING_SOURCES.filter(s => manga[s.key] != null);
-                if (present.length > 0) {
-                  return (
-                    <span className="detail-ratings">
-                      {present.map(s => (
-                        <span key={s.key} className="detail-rating-chip" title={`${s.label} rating`}>
-                          <span className="detail-rating-source">{s.label}</span>
-                          {' '}★ {Number(manga[s.key]).toFixed(1)}
-                        </span>
-                      ))}
-                    </span>
-                  );
-                }
-                return manga.score != null
-                  ? <span className="detail-score">★ {manga.score.toFixed(1)}</span>
-                  : null;
-              })()}
-              {hasMetadata && (
-                <span className="detail-source">
-                  {manga.metadata_source === 'local'
-                    ? 'Local'
-                    : manga.anilist_id
-                      ? <a href={`https://anilist.co/manga/${manga.anilist_id}`} target="_blank" rel="noreferrer">AniList</a>
-                      : 'AniList'
+              <div className="detail-meta">
+                {manga.status && <span className={`detail-status status-${manga.status.toLowerCase()}`}>{manga.status}</span>}
+                {manga.year && <span className="detail-year">{manga.year}</span>}
+                {/* Every provider rating the manga has, shown side by side. Falls
+                    back to the single averaged score when there's no per-source
+                    breakdown (e.g. a manga whose only rating came from a local
+                    metadata.json / ComicInfo file). */}
+                {(() => {
+                  const RATING_SOURCES = [
+                    { key: 'anilist_score',      label: 'AniList' },
+                    { key: 'mal_score',          label: 'MAL' },
+                    { key: 'mangaupdates_score', label: 'MangaUpdates' },
+                  ];
+                  const present = RATING_SOURCES.filter(s => manga[s.key] != null);
+                  if (present.length > 0) {
+                    return (
+                      <span className="detail-ratings">
+                        {present.map(s => (
+                          <span key={s.key} className="detail-rating-chip" title={`${s.label} rating`}>
+                            <span className="detail-rating-source">{s.label}</span>
+                            {' '}★ {Number(manga[s.key]).toFixed(1)}
+                          </span>
+                        ))}
+                      </span>
+                    );
                   }
-                </span>
-              )}
-            </div>
-
-            {genres.length > 0 && (
-              <div className="detail-genres">
-                {/* Each genre links to Library with the genre pre-filled as
-                    a search term. Library reads `location.state.search`
-                    and binds it to its search input. Tapping a genre is the
-                    primary "find more like this" path on mobile. */}
-                {genres.map(g => (
-                  <Link
-                    key={g}
-                    to="/library"
-                    state={{ search: g }}
-                    className="genre-tag"
-                  >{g}</Link>
-                ))}
-              </div>
-            )}
-
-            {manga.description && (
-              // Wrap so the toggle can be a sibling of the clamped <p>.
-              // `is-expanded` removes the 5-line clamp and the bottom mask.
-              // `hasLongDesc` heuristic: 280 chars ≈ 5 lines at 14px on a
-              // 360px viewport. Below that, the toggle is not rendered.
-              <div className={`detail-description-wrap${descExpanded ? ' is-expanded' : ''}`}>
-                <p className="detail-description">{manga.description}</p>
-                {manga.description.length > 280 && (
-                  <button
-                    className="detail-description-toggle detail-mobile-only"
-                    onClick={() => setDescExpanded(v => !v)}
-                  >
-                    {descExpanded ? 'Show less' : 'Show more'}
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="detail-stats">
-              <span>{formatEntryCounts(entryCounts)}</span>
-              {progress && <span>{formatEntryCounts(readCounts, entryCounts)} read</span>}
-              {/* Tiny inline teaser that the gallery section exists below;
-                  cheap discoverability without reordering content. */}
-              {gallery.length > 0 && (
-                <button
-                  type="button"
-                  className="detail-gallery-teaser"
-                  onClick={() => gallerySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-                >🎨 {gallery.length} saved {gallery.length === 1 ? 'page' : 'pages'} →</button>
-              )}
-            </div>
-
-            {chapters.length > 0 && (
-              // Reading-progress visualisation. Same shape and tokens as
-              // Home's hero progress bar so the two surfaces feel like
-              // one design. Hidden when there are no chapters to avoid
-              // a 0% rail that's just visual noise.
-              <div className="detail-progress-bar" aria-label={`${readPct}% read`} role="progressbar" aria-valuenow={readPct} aria-valuemin={0} aria-valuemax={100}>
-                <span style={{ width: `${readPct}%` }} />
-              </div>
-            )}
-
-            <div className="detail-actions">
-              {chapters.length > 0 && (
-                <button
-                  className="btn btn-primary detail-action-btn"
-                  onClick={continueReading}
-                  aria-label={progress?.current_chapter_id ? 'Continue Reading' : 'Start Reading'}
-                  title={progress?.current_chapter_id ? 'Continue Reading' : 'Start Reading'}
-                >
-                  <svg className="detail-action-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M3 3l5 5-5 5M9 3l5 5-5 5"/>
-                  </svg>
-                  <span className="detail-action-label">
-                    {progress?.current_chapter_id ? 'Continue Reading' : 'Start Reading'}
+                  return manga.score != null
+                    ? <span className="detail-score">★ {manga.score.toFixed(1)}</span>
+                    : null;
+                })()}
+                {hasMetadata && (
+                  <span className="detail-source">
+                    {manga.metadata_source === 'local'
+                      ? 'Local'
+                      : manga.anilist_id
+                        ? <a href={`https://anilist.co/manga/${manga.anilist_id}`} target="_blank" rel="noreferrer">AniList</a>
+                        : 'AniList'
+                    }
                   </span>
-                  {/* Resume context — phone-only. Tells the user what they're
-                      about to resume into so they don't second-guess the tap.
-                      `currentChapter` is null until chapters load; until then
-                      the subtitle is omitted instead of showing a stale "—". */}
-                  {progress?.current_chapter_id && currentChapter && (
-                    <span className="detail-resume-sub detail-mobile-only">
-                      {formatChapterLabel(currentChapter)}
-                      {currentChapter.page_count > 0 && (
-                        <> · page {(progress.current_page || 0) + 1}/{currentChapter.page_count}</>
-                      )}
-                    </span>
-                  )}
-                </button>
-              )}
-              {/* Secondary group — wrapped in its own container so the mobile
-                  grid's auto-fit can collapse empty tracks cleanly. On
-                  desktop the wrapper uses `display: contents` so all
-                  children flow into the parent flex-row as before
-                  (no layout change). On phones the wrapper becomes its
-                  own grid container, sized to the actual secondary count
-                  (3, 4, or 5 items) — no empty cells regardless of which
-                  conditionals fire. */}
-              <div className="detail-actions-secondary">
-              {progress && (
-                <button
-                  className="btn btn-ghost detail-action-btn"
-                  onClick={handleResetProgress}
-                  aria-label="Reset Progress"
-                  title="Reset Progress"
-                >
-                  <svg className="detail-action-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M14 8a6 6 0 1 1-1.76-4.24"/>
-                    <polyline points="14 2 14 6 10 6"/>
-                  </svg>
-                  <span className="detail-action-label">Reset Progress</span>
-                </button>
-              )}
-              <SeriesDownloadButton
-                mangaId={id}
-                chapters={chapters}
-                serverUpdatedAt={manga.updated_at}
-              />
-
-              {/* Desktop: individual buttons. Optimize and Third Party
-                  Sources live in the navbar icon row, so they're not
-                  duplicated here. */}
-              <button className="btn btn-ghost detail-desktop-only" onClick={() => setShowMetaModal(true)}>
-                Metadata
-              </button>
-              <button className="btn btn-ghost detail-desktop-only" onClick={handleOpenInfo}>
-                More Info
-              </button>
-              {/* Mobile: consolidated Settings dropdown */}
-              <div className="detail-settings-wrap detail-mobile-only" ref={settingsDropdownRef}>
-                <button
-                  className={`btn btn-ghost detail-action-btn detail-settings-trigger${showSettingsDropdown ? ' open' : ''}`}
-                  onClick={() => setShowSettingsDropdown(v => !v)}
-                  aria-label="Settings"
-                  title="Settings"
-                >
-                  <svg className="detail-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <circle cx="12" cy="12" r="3"/>
-                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-                  </svg>
-                  <span className="detail-action-label">Settings</span>
-                  <svg className="detail-settings-chevron" viewBox="0 0 10 6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M1 1l4 4 4-4"/>
-                  </svg>
-                </button>
-                {showSettingsDropdown && (
-                  <div className="detail-settings-dropdown">
-                    <button className="detail-settings-item" onClick={() => { setShowSettingsDropdown(false); setShowMetaModal(true); }}>
-                      Metadata
-                    </button>
-                    <button className="detail-settings-item" onClick={() => { setShowSettingsDropdown(false); openOptimizeModal(); }}>
-                      Optimize
-                    </button>
-                    <button className="detail-settings-item" onClick={() => { setShowSettingsDropdown(false); openSourceUrlsModal(); }}>
-                      Third Party Sources
-                    </button>
-                    <button className="detail-settings-item" onClick={() => { setShowSettingsDropdown(false); openEditPage(); }}>
-                      Edit
-                    </button>
-                    <button className="detail-settings-item" onClick={() => { setShowSettingsDropdown(false); handleOpenInfo(); }}>
-                      More Info
-                    </button>
-                    {/* Divider + destructive action separated from the rest so an
-                        accidental tap on Delete reads as deliberate. The
-                        confirmation modal still gates the actual deletion. */}
-                    <div className="detail-settings-divider" />
-                    <button
-                      className="detail-settings-item detail-settings-item-danger"
-                      onClick={() => { setShowSettingsDropdown(false); openDeletePrompt(); }}
-                    >
-                      Delete
-                    </button>
-                  </div>
                 )}
               </div>
-              {readingLists.length > 0 && (
-                <div className="rl-dropdown-wrap" ref={listDropdownRef}>
-                  <button
-                    className={`btn btn-ghost detail-action-btn rl-dropdown-trigger${showListDropdown ? ' open' : ''}`}
-                    onClick={() => setShowListDropdown(v => !v)}
-                    aria-label={`Reading Lists${mangaListIds.size > 0 ? ` (${mangaListIds.size})` : ''}`}
-                    title="Reading Lists"
-                  >
-                    <svg className="detail-action-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-                      <line x1="3" y1="4" x2="13" y2="4"/>
-                      <line x1="3" y1="8" x2="13" y2="8"/>
-                      <line x1="3" y1="12" x2="13" y2="12"/>
-                    </svg>
-                    <span className="detail-action-label">Lists</span>
-                    {mangaListIds.size > 0 && <span className="detail-action-count">· {mangaListIds.size}</span>}
-                    <svg className="rl-chevron" viewBox="0 0 10 6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M1 1l4 4 4-4"/>
-                    </svg>
-                  </button>
-                  {showListDropdown && (
-                    <div className="rl-dropdown">
-                      {readingLists.map(list => {
-                        const checked = mangaListIds.has(list.id);
-                        return (
-                          <button
-                            key={list.id}
-                            className={`rl-dropdown-item${checked ? ' checked' : ''}`}
-                            onClick={() => handleToggleList(list.id)}
-                            disabled={togglingList === list.id}
-                          >
-                            <span className="rl-dropdown-box">
-                              {checked && (
-                                <svg viewBox="0 0 10 8" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                  <path d="M1 4l3 3 5-6"/>
-                                </svg>
-                              )}
-                            </span>
-                            {list.name}
-                          </button>
-                        );
-                      })}
-                    </div>
+
+              {genres.length > 0 && (
+                <div className="detail-genres">
+                  {/* Each genre links to Library with the genre pre-filled as
+                      a search term. Library reads `location.state.search`
+                      and binds it to its search input. Tapping a genre is the
+                      primary "find more like this" path on mobile. */}
+                  {genres.map(g => (
+                    <Link
+                      key={g}
+                      to="/library"
+                      state={{ search: g }}
+                      className="genre-tag"
+                    >{g}</Link>
+                  ))}
+                </div>
+              )}
+
+              {manga.description && (
+                // Wrap so the toggle can be a sibling of the clamped <p>.
+                // `is-expanded` removes the 5-line clamp and the bottom mask.
+                // `hasLongDesc` heuristic: 280 chars ≈ 5 lines at 14px on a
+                // 360px viewport. Below that, the toggle is not rendered.
+                <div className={`detail-description-wrap${descExpanded ? ' is-expanded' : ''}`}>
+                  <p className="detail-description">{manga.description}</p>
+                  {manga.description.length > 280 && (
+                    <button
+                      className="detail-description-toggle detail-mobile-only"
+                      onClick={() => setDescExpanded(v => !v)}
+                    >
+                      {descExpanded ? 'Show less' : 'Show more'}
+                    </button>
                   )}
                 </div>
               )}
-              </div>{/* /.detail-actions-secondary */}
-            </div>
-          </div>
-        </div>
 
-        {/* AniList reading status */}
-        <AnilistStatusPanel
-          status={anilistStatus}
-          mangaId={id}
-          onEntryChange={entry => setAnilistStatus(prev => ({ ...prev, entry }))}
-          onBreakLinkage={manga.anilist_id ? handleBreakAnilistLinkage : null}
-        />
+              <div className="detail-stats">
+                <span>{formatEntryCounts(entryCounts)}</span>
+                {progress && <span>{formatEntryCounts(readCounts, entryCounts)} read</span>}
+                {/* Tiny inline teaser that the gallery section exists below;
+                    cheap discoverability without reordering content. */}
+                {gallery.length > 0 && (
+                  <button
+                    type="button"
+                    className="detail-gallery-teaser"
+                    onClick={() => gallerySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                  >🎨 {gallery.length} saved {gallery.length === 1 ? 'page' : 'pages'} →</button>
+                )}
+              </div>
 
-        {/* Chapters */}
-        <div className="chapter-section">
-          <div className="chapter-section-head">
-            <h2 className="chapter-section-title">{entriesNoun.replace(/\b[a-z]/g, c => c.toUpperCase())}</h2>
-            {/* Jump-to-current — surfaces only when the list is long enough
-                that scrolling to the current row is friction. Smooth scroll
-                centres the row in the page-level scroll container. */}
-            {progress?.current_chapter_id && displayChapters.length > CHAPTER_JUMP_THRESHOLD && (
-              <button
-                type="button"
-                className="chapter-jump-btn"
-                onClick={() => {
-                  // Query at click time, not via per-row refs. The chapter-
-                  // list is keyed on the current chapter id (via the
-                  // `chapter-current` class), so this stays correct as
-                  // progress moves and as the filter mounts/unmounts rows.
-                  const el = chapterListRef.current?.querySelector('.chapter-current');
-                  el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                }}
-              >Jump to current</button>
-            )}
-          </div>
-          {displayChapters.length > CHAPTER_FILTER_THRESHOLD && (
-            <input
-              type="search"
-              className="chapter-filter-input"
-              placeholder={`Filter ${displayChapters.length} ${entriesNoun}…`}
-              value={chapterFilter}
-              onChange={e => setChapterFilter(e.target.value)}
-              enterKeyHint="search"
-              autoComplete="off"
-              autoCorrect="off"
-              autoCapitalize="off"
-              spellCheck={false}
-            />
-          )}
-          {displayChapters.length === 0 ? (
-            <p className="chapter-empty">No {entriesNoun} found. Make sure your manga folders contain images or CBZ files.</p>
-          ) : filterActive && filteredChapters.length === 0 ? (
-            <p className="chapter-empty">No {entriesNoun} match "{deferredChapterFilter.trim()}".</p>
-          ) : (
-            <div className="chapter-list" ref={chapterListRef}>
-              {visibleChapters.map(ch => {
-                const isRead = completedIds.has(ch.id);
-                const isCurrent = progress?.current_chapter_id === ch.id;
-                const isMarking = markingChapters.has(ch.id);
-                return (
-                  <Link
-                    key={ch.id}
-                    to={`/read/${ch.id}?mangaId=${id}`}
-                    className={`chapter-row ${isRead ? 'chapter-read' : ''} ${isCurrent ? 'chapter-current' : ''}`}
+              {chapters.length > 0 && (
+                // Reading-progress visualisation. Same shape and tokens as
+                // Home's hero progress bar so the two surfaces feel like
+                // one design. Hidden when there are no chapters to avoid
+                // a 0% rail that's just visual noise.
+                <div className="detail-progress-bar" aria-label={`${readPct}% read`} role="progressbar" aria-valuenow={readPct} aria-valuemin={0} aria-valuemax={100}>
+                  <span style={{ width: `${readPct}%` }} />
+                </div>
+              )}
+
+              <div className="detail-actions">
+                {chapters.length > 0 && (
+                  <button
+                    className="btn btn-primary detail-action-btn"
+                    onClick={continueReading}
+                    aria-label={progress?.current_chapter_id ? 'Continue Reading' : 'Start Reading'}
+                    title={progress?.current_chapter_id ? 'Continue Reading' : 'Start Reading'}
                   >
-                    <div className="chapter-row-left">
-                      <span className="chapter-num">
-                        {formatChapterLabel(ch)}
-                      </span>
-                      {ch.title && <span className="chapter-title">{ch.title}</span>}
-                    </div>
-                    <div className="chapter-row-right">
-                      {isCurrent && <span className="chapter-badge badge-current">Reading</span>}
-                      {isRead && !isCurrent && <span className="chapter-badge badge-read">Read</span>}
-                      <span className="chapter-pages">{ch.page_count}p</span>
-                      <ChapterDownloadButton mangaId={id} chapterId={ch.id} />
-                      <button
-                        className={`chapter-mark-btn${isRead ? ' is-read' : ''}`}
-                        onClick={e => { e.preventDefault(); e.stopPropagation(); handleMarkChapter(ch.id, !isRead); }}
-                        disabled={isMarking}
-                        title={isRead ? 'Mark as unread' : 'Mark as read'}
-                        aria-label={isRead ? 'Mark as unread' : 'Mark as read'}
-                      >
-                        {isMarking ? (
-                          <div className="spinner" style={{ width: 14, height: 14, borderWidth: 1.5 }} />
-                        ) : isRead ? (
-                          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
-                            <circle cx="10" cy="10" r="8" fill="currentColor" />
-                            <path d="M6.5 10l2.5 2.5 4-4" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-                          </svg>
-                        ) : (
-                          <svg viewBox="0 0 20 20" fill="none" width="16" height="16" aria-hidden="true">
-                            <circle cx="10" cy="10" r="8" stroke="currentColor" strokeWidth="1.5" />
-                          </svg>
+                    <svg className="detail-action-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M3 3l5 5-5 5M9 3l5 5-5 5"/>
+                    </svg>
+                    <span className="detail-action-label">
+                      {progress?.current_chapter_id ? 'Continue Reading' : 'Start Reading'}
+                    </span>
+                    {/* Resume context — phone-only. Tells the user what they're
+                        about to resume into so they don't second-guess the tap.
+                        `currentChapter` is null until chapters load; until then
+                        the subtitle is omitted instead of showing a stale "—". */}
+                    {progress?.current_chapter_id && currentChapter && (
+                      <span className="detail-resume-sub detail-mobile-only">
+                        {formatChapterLabel(currentChapter)}
+                        {currentChapter.page_count > 0 && (
+                          <> · page {(progress.current_page || 0) + 1}/{currentChapter.page_count}</>
                         )}
-                      </button>
-                    </div>
-                  </Link>
-                );
-              })}
-            </div>
-          )}
-          {hasMoreChapters && (
-            <button
-              className="chapter-expand-btn"
-              onClick={() => setShowAllChapters(v => !v)}
-            >
-              {showAllChapters
-                ? 'Show less'
-                : `Show all ${displayChapters.length} ${entriesNoun}`}
-            </button>
-          )}
-        </div>
-
-        {/* Art Gallery */}
-        <div className="gallery-section" ref={gallerySectionRef}>
-          <h2 className="chapter-section-title">Art Gallery</h2>
-          {galleryLoading ? (
-            <p className="chapter-empty">Loading gallery…</p>
-          ) : gallery.length === 0 ? (
-            <p className="chapter-empty">
-              No pages saved yet. Open a chapter, find a page you like, and use the
-              “Add to Art Gallery” button in the reader’s settings panel.
-            </p>
-          ) : (
-            <div className="gallery-grid">
-              {gallery.map(item => {
-                const isRemoving = removingGalleryIds.has(item.id);
-                return (
-                  <div key={item.id} className={`gallery-item${isRemoving ? ' gallery-item-removing' : ''}`}>
-                    <Link
-                      to={`/read/${item.chapter_id}?page=${item.page_index}&mangaId=${id}`}
-                      className="gallery-item-link"
-                      title={`${formatGalleryItemLabel(item)} · Page ${item.page_index + 1}`}
-                    >
-                      <img
-                        src={item.thumb_url || api.pageImageUrl(item.page_id)}
-                        alt={`${formatGalleryItemLabel(item)} page ${item.page_index + 1}`}
-                        loading="lazy"
-                        className="gallery-item-img"
-                      />
-                      <div className="gallery-item-label">
-                        <span className="gallery-item-chapter">{formatGalleryItemLabel(item)}</span>
-                        <span className="gallery-item-page">Page {item.page_index + 1}</span>
-                      </div>
-                    </Link>
-                    <button
-                      className="gallery-item-remove"
-                      onClick={() => handleRemoveFromGallery(item.id)}
-                      disabled={isRemoving}
-                      title="Remove from gallery"
-                      aria-label="Remove from gallery"
-                    >
-                      {isRemoving
-                        ? <div className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} />
-                        : <span aria-hidden="true">✕</span>}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Sentinel: observed to lazily trigger the similar fetch only when the
-            section nears the viewport. Always rendered so the observer has a
-            target even before (or without) any results. `min-height: 1px` (see
-            CSS) keeps it non-zero-area so IntersectionObserver fires reliably. */}
-        <div ref={setSimilarNode} className="similar-sentinel" aria-hidden="true" />
-
-        {/* Discover Similar Manga — other titles sharing ≥75% of this manga's
-            tags that clear the Discover quality threshold. The Ribbon renders
-            nothing when it has no children, so an empty result hides the whole
-            section (no clutter). */}
-        {displayedSimilar.length > 0 && (
-          <div className="similar-section">
-            <Ribbon title="Discover Similar Manga">
-              {displayedSimilar.map(m => (
-                <Link
-                  key={m.id}
-                  to={`/manga/${m.id}`}
-                  className="ribbon-tile"
-                  role="listitem"
-                  aria-label={m.title}
-                >
-                  <div className="ribbon-tile-cover">
-                    {m.cover_url
-                      ? <img src={m.cover_url} alt="" loading="lazy" decoding="async" draggable={false} />
-                      : <div className="ribbon-tile-cover-fallback" aria-hidden="true">📕</div>}
-                    {m.score != null && (
-                      <span className="ribbon-tile-score" aria-label={`Score ${m.score}`}>
-                        ★ {Number(m.score).toFixed(1)}
                       </span>
                     )}
+                  </button>
+                )}
+                {/* Secondary group — wrapped in its own container so the mobile
+                    grid's auto-fit can collapse empty tracks cleanly. On
+                    desktop the wrapper uses `display: contents` so all
+                    children flow into the parent flex-row as before
+                    (no layout change). On phones the wrapper becomes its
+                    own grid container, sized to the actual secondary count
+                    (3, 4, or 5 items) — no empty cells regardless of which
+                    conditionals fire. */}
+                <div className="detail-actions-secondary">
+                {progress && (
+                  <button
+                    className="btn btn-ghost detail-action-btn"
+                    onClick={handleResetProgress}
+                    aria-label="Reset Progress"
+                    title="Reset Progress"
+                  >
+                    <svg className="detail-action-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M14 8a6 6 0 1 1-1.76-4.24"/>
+                      <polyline points="14 2 14 6 10 6"/>
+                    </svg>
+                    <span className="detail-action-label">Reset Progress</span>
+                  </button>
+                )}
+                <SeriesDownloadButton
+                  mangaId={id}
+                  chapters={chapters}
+                  serverUpdatedAt={manga.updated_at}
+                />
+
+                {/* Desktop: individual buttons. Optimize and Third Party
+                    Sources live in the navbar icon row, so they're not
+                    duplicated here. */}
+                <button className="btn btn-ghost detail-desktop-only" onClick={() => setShowMetaModal(true)}>
+                  Metadata
+                </button>
+                <button className="btn btn-ghost detail-desktop-only" onClick={handleOpenInfo}>
+                  More Info
+                </button>
+                {/* Mobile: consolidated Settings dropdown */}
+                <div className="detail-settings-wrap detail-mobile-only" ref={settingsDropdownRef}>
+                  <button
+                    className={`btn btn-ghost detail-action-btn detail-settings-trigger${showSettingsDropdown ? ' open' : ''}`}
+                    onClick={() => setShowSettingsDropdown(v => !v)}
+                    aria-label="Settings"
+                    title="Settings"
+                  >
+                    <svg className="detail-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="3"/>
+                      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                    </svg>
+                    <span className="detail-action-label">Settings</span>
+                    <svg className="detail-settings-chevron" viewBox="0 0 10 6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M1 1l4 4 4-4"/>
+                    </svg>
+                  </button>
+                  {showSettingsDropdown && (
+                    <div className="detail-settings-dropdown">
+                      <button className="detail-settings-item" onClick={() => { setShowSettingsDropdown(false); setShowMetaModal(true); }}>
+                        Metadata
+                      </button>
+                      <button className="detail-settings-item" onClick={() => { setShowSettingsDropdown(false); openOptimizeModal(); }}>
+                        Optimize
+                      </button>
+                      <button className="detail-settings-item" onClick={() => { setShowSettingsDropdown(false); openSourceUrlsModal(); }}>
+                        Third Party Sources
+                      </button>
+                      <button className="detail-settings-item" onClick={() => { setShowSettingsDropdown(false); openEditPage(); }}>
+                        Edit
+                      </button>
+                      <button className="detail-settings-item" onClick={() => { setShowSettingsDropdown(false); handleOpenInfo(); }}>
+                        More Info
+                      </button>
+                      {/* Divider + destructive action separated from the rest so an
+                          accidental tap on Delete reads as deliberate. The
+                          confirmation modal still gates the actual deletion. */}
+                      <div className="detail-settings-divider" />
+                      <button
+                        className="detail-settings-item detail-settings-item-danger"
+                        onClick={() => { setShowSettingsDropdown(false); openDeletePrompt(); }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {mangaListIds && readingLists.length > 0 && (
+                  <div className="rl-dropdown-wrap" ref={listDropdownRef}>
+                    <button
+                      className={`btn btn-ghost detail-action-btn rl-dropdown-trigger${showListDropdown ? ' open' : ''}`}
+                      onClick={() => setShowListDropdown(v => !v)}
+                      aria-label={`Reading Lists${mangaListCount > 0 ? ` (${mangaListCount})` : ''}`}
+                      title="Reading Lists"
+                    >
+                      <svg className="detail-action-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                        <line x1="3" y1="4" x2="13" y2="4"/>
+                        <line x1="3" y1="8" x2="13" y2="8"/>
+                        <line x1="3" y1="12" x2="13" y2="12"/>
+                      </svg>
+                      <span className="detail-action-label">Lists</span>
+                      {mangaListCount > 0 && <span className="detail-action-count">· {mangaListCount}</span>}
+                      <svg className="rl-chevron" viewBox="0 0 10 6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M1 1l4 4 4-4"/>
+                      </svg>
+                    </button>
+                    {showListDropdown && (
+                      <div className="rl-dropdown">
+                        {readingLists.map(list => {
+                          const checked = mangaListIds.has(list.id);
+                          return (
+                            <button
+                              key={list.id}
+                              className={`rl-dropdown-item${checked ? ' checked' : ''}`}
+                              onClick={() => handleToggleList(list.id)}
+                              disabled={togglingList === list.id}
+                            >
+                              <span className="rl-dropdown-box">
+                                {checked && (
+                                  <svg viewBox="0 0 10 8" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M1 4l3 3 5-6"/>
+                                  </svg>
+                                )}
+                              </span>
+                              {list.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
-                  <div className="ribbon-tile-meta">
-                    <p className="ribbon-tile-title">{m.title}</p>
-                  </div>
-                </Link>
-              ))}
-            </Ribbon>
+                )}
+                </div>{/* /.detail-actions-secondary */}
+              </div>
+            </div>
           </div>
-        )}
-      </main>
+
+          {/* AniList reading status */}
+          <AnilistStatusPanel
+            status={anilistStatus}
+            mangaId={id}
+            onEntryChange={entry => setAnilistStatus(prev => ({ ...prev, entry }))}
+            onBreakLinkage={manga.anilist_id ? handleBreakAnilistLinkage : null}
+          />
+
+          {/* Chapters */}
+          <div className="chapter-section">
+            <div className="chapter-section-head">
+              <h2 className="chapter-section-title">{entriesNoun.replace(/\b[a-z]/g, c => c.toUpperCase())}</h2>
+              {/* Jump-to-current — surfaces only when the list is long enough
+                  that scrolling to the current row is friction. Smooth scroll
+                  centres the row in the page-level scroll container. */}
+              {progress?.current_chapter_id && displayChapters.length > CHAPTER_JUMP_THRESHOLD && (
+                <button
+                  type="button"
+                  className="chapter-jump-btn"
+                  onClick={() => {
+                    // Query at click time, not via per-row refs. The chapter-
+                    // list is keyed on the current chapter id (via the
+                    // `chapter-current` class), so this stays correct as
+                    // progress moves and as the filter mounts/unmounts rows.
+                    const el = chapterListRef.current?.querySelector('.chapter-current');
+                    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }}
+                >Jump to current</button>
+              )}
+            </div>
+            {displayChapters.length > CHAPTER_FILTER_THRESHOLD && (
+              <input
+                type="search"
+                className="chapter-filter-input"
+                placeholder={`Filter ${displayChapters.length} ${entriesNoun}…`}
+                value={chapterFilter}
+                onChange={e => setChapterFilter(e.target.value)}
+                enterKeyHint="search"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+              />
+            )}
+            {displayChapters.length === 0 ? (
+              <p className="chapter-empty">No {entriesNoun} found. Make sure your manga folders contain images or CBZ files.</p>
+            ) : filterActive && filteredChapters.length === 0 ? (
+              <p className="chapter-empty">No {entriesNoun} match "{deferredChapterFilter.trim()}".</p>
+            ) : (
+              <div className="chapter-list" ref={chapterListRef}>
+                {visibleChapters.map(ch => {
+                  const isRead = completedIds.has(ch.id);
+                  const isCurrent = progress?.current_chapter_id === ch.id;
+                  const isMarking = markingChapters.has(ch.id);
+                  return (
+                    <Link
+                      key={ch.id}
+                      to={`/read/${ch.id}?mangaId=${id}`}
+                      className={`chapter-row ${isRead ? 'chapter-read' : ''} ${isCurrent ? 'chapter-current' : ''}`}
+                    >
+                      <div className="chapter-row-left">
+                        <span className="chapter-num">
+                          {formatChapterLabel(ch)}
+                        </span>
+                        {ch.title && <span className="chapter-title">{ch.title}</span>}
+                      </div>
+                      <div className="chapter-row-right">
+                        {isCurrent && <span className="chapter-badge badge-current">Reading</span>}
+                        {isRead && !isCurrent && <span className="chapter-badge badge-read">Read</span>}
+                        <span className="chapter-pages">{ch.page_count}p</span>
+                        <ChapterDownloadButton mangaId={id} chapterId={ch.id} />
+                        <button
+                          className={`chapter-mark-btn${isRead ? ' is-read' : ''}`}
+                          onClick={e => { e.preventDefault(); e.stopPropagation(); handleMarkChapter(ch.id, !isRead); }}
+                          disabled={isMarking}
+                          title={isRead ? 'Mark as unread' : 'Mark as read'}
+                          aria-label={isRead ? 'Mark as unread' : 'Mark as read'}
+                        >
+                          {isMarking ? (
+                            <div className="spinner" style={{ width: 14, height: 14, borderWidth: 1.5 }} />
+                          ) : isRead ? (
+                            <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+                              <circle cx="10" cy="10" r="8" fill="currentColor" />
+                              <path d="M6.5 10l2.5 2.5 4-4" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+                            </svg>
+                          ) : (
+                            <svg viewBox="0 0 20 20" fill="none" width="16" height="16" aria-hidden="true">
+                              <circle cx="10" cy="10" r="8" stroke="currentColor" strokeWidth="1.5" />
+                            </svg>
+                          )}
+                        </button>
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+            {hasMoreChapters && (
+              <button
+                className="chapter-expand-btn"
+                onClick={() => setShowAllChapters(v => !v)}
+              >
+                {showAllChapters
+                  ? 'Show less'
+                  : `Show all ${displayChapters.length} ${entriesNoun}`}
+              </button>
+            )}
+          </div>
+
+          {/* Art Gallery */}
+          <div className="gallery-section" ref={gallerySectionRef}>
+            <h2 className="chapter-section-title">Art Gallery</h2>
+            {galleryLoading ? (
+              <p className="chapter-empty">Loading gallery…</p>
+            ) : gallery.length === 0 ? (
+              <p className="chapter-empty">
+                No pages saved yet. Open a chapter, find a page you like, and use the
+                “Add to Art Gallery” button in the reader’s settings panel.
+              </p>
+            ) : (
+              <div className="gallery-grid">
+                {gallery.map(item => {
+                  const isRemoving = removingGalleryIds.has(item.id);
+                  return (
+                    <div key={item.id} className={`gallery-item${isRemoving ? ' gallery-item-removing' : ''}`}>
+                      <Link
+                        to={`/read/${item.chapter_id}?page=${item.page_index}&mangaId=${id}`}
+                        className="gallery-item-link"
+                        title={`${formatGalleryItemLabel(item)} · Page ${item.page_index + 1}`}
+                      >
+                        <img
+                          src={item.thumb_url || api.pageImageUrl(item.page_id)}
+                          alt={`${formatGalleryItemLabel(item)} page ${item.page_index + 1}`}
+                          loading="lazy"
+                          className="gallery-item-img"
+                        />
+                        <div className="gallery-item-label">
+                          <span className="gallery-item-chapter">{formatGalleryItemLabel(item)}</span>
+                          <span className="gallery-item-page">Page {item.page_index + 1}</span>
+                        </div>
+                      </Link>
+                      <button
+                        className="gallery-item-remove"
+                        onClick={() => handleRemoveFromGallery(item.id)}
+                        disabled={isRemoving}
+                        title="Remove from gallery"
+                        aria-label="Remove from gallery"
+                      >
+                        {isRemoving
+                          ? <div className="spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} />
+                          : <span aria-hidden="true">✕</span>}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Sentinel: observed to lazily trigger the similar fetch only when the
+              section nears the viewport. Always rendered so the observer has a
+              target even before (or without) any results. `min-height: 1px` (see
+              CSS) keeps it non-zero-area so IntersectionObserver fires reliably. */}
+          <div ref={setSimilarNode} className="similar-sentinel" aria-hidden="true" />
+
+          {/* Discover Similar Manga — other titles sharing ≥75% of this manga's
+              tags that clear the Discover quality threshold. The Ribbon renders
+              nothing when it has no children, so an empty result hides the whole
+              section (no clutter). */}
+          {displayedSimilar.length > 0 && (
+            <div className="similar-section">
+              <Ribbon title="Discover Similar Manga">
+                {displayedSimilar.map(m => (
+                  <Link
+                    key={m.id}
+                    to={`/manga/${m.id}`}
+                    className="ribbon-tile"
+                    role="listitem"
+                    aria-label={m.title}
+                  >
+                    <div className="ribbon-tile-cover">
+                      {m.cover_url
+                        ? <img src={m.cover_url} alt="" loading="lazy" decoding="async" draggable={false} />
+                        : <div className="ribbon-tile-cover-fallback" aria-hidden="true">📕</div>}
+                      {m.score != null && (
+                        <span className="ribbon-tile-score" aria-label={`Score ${m.score}`}>
+                          ★ {Number(m.score).toFixed(1)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="ribbon-tile-meta">
+                      <p className="ribbon-tile-title">{m.title}</p>
+                    </div>
+                  </Link>
+                ))}
+              </Ribbon>
+            </div>
+          )}
+        </main>
+      </div>
 
       {showMetaModal && (
         <div className="modal-backdrop" onClick={() => setShowMetaModal(false)}>
@@ -3761,48 +3788,6 @@ export default function MangaDetail() {
           </div>
         </div>
       )}
-
-      {/* Nav drawer */}
-      {showNavDrawer && (
-        <div className="detail-nav-backdrop" onClick={() => setShowNavDrawer(false)} />
-      )}
-      <div className={`detail-nav-drawer${showNavDrawer ? ' open' : ''}`}>
-        <div className="detail-nav-drawer-header">
-          <span className="detail-nav-drawer-title">Browse</span>
-          <button className="detail-nav-drawer-close" onClick={() => setShowNavDrawer(false)} aria-label="Close">✕</button>
-        </div>
-        <div className="detail-nav-drawer-body">
-          {navLibraries.length > 1 && (
-            <>
-              <p className="detail-nav-section-label">Libraries</p>
-              <button className="detail-nav-item" onClick={() => goToLibrary(null)}>
-                All Libraries
-              </button>
-              {navLibraries.map(lib => (
-                <button key={lib.id} className="detail-nav-item" onClick={() => goToLibrary(lib.id)}>
-                  {lib.name}
-                  <span className="detail-nav-count">{lib.manga_count}</span>
-                </button>
-              ))}
-              <div className="detail-nav-divider" />
-            </>
-          )}
-          {navLists.length > 0 && (
-            <>
-              <p className="detail-nav-section-label">Reading Lists</p>
-              {navLists.map(list => (
-                <button key={list.id} className="detail-nav-item" onClick={() => goToList(list.id)}>
-                  {list.name}
-                  <span className="detail-nav-count">{list.manga_count}</span>
-                </button>
-              ))}
-            </>
-          )}
-          {!navLoaded && (
-            <div className="detail-nav-loading"><div className="spinner" style={{ width: 20, height: 20, borderWidth: 2 }} /></div>
-          )}
-        </div>
-      </div>
 
       {showInfo && (
         <div className="modal-backdrop" onClick={() => setShowInfo(false)}>
